@@ -1226,12 +1226,32 @@ $publish_only_client = new Spacefast_Client(
 	}
 );
 delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
+Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
 Spacefast_Static_Publisher::step( $archive, $publish_only_client );
 check(
 	1 === $publish_only_creates && ! in_array( 'sf.jsonc', $publish_only_paths, true ) && ! file_exists( $archive . '/sf.jsonc' ),
-	'a publish-only account (403 on /share) still publishes without injecting sf.jsonc'
+	'a fresh publish-only install (403 on /share, no prior publish) publishes without injecting sf.jsonc'
 );
 Spacefast_Static_Publisher::reset();
+Spacefast_Sync_State::save(
+	array_merge(
+		Spacefast_Sync_State::defaults(),
+		array( 'last_version_id' => 'ver_legacy_058', 'last_success_at' => time() - 3600 )
+	)
+);
+$legacy_publish_only_archive = sys_get_temp_dir() . '/spacefast-wordpress-legacy-publish-only-' . uniqid();
+mkdir( $legacy_publish_only_archive );
+file_put_contents( $legacy_publish_only_archive . '/index.html', '<h1>Legacy Publish-Only</h1>' );
+Spacefast_Static_Publisher::step( $legacy_publish_only_archive, $publish_only_client );
+check(
+	in_array( 'sf.jsonc', $publish_only_paths, true ),
+	'an upgraded publish-only install (403 on /share, prior publish, no cached option) preserves sf.jsonc'
+);
+Spacefast_Static_Publisher::reset();
+Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
+unlink( $legacy_publish_only_archive . '/index.html' );
+unlink( $legacy_publish_only_archive . '/sf.jsonc' );
+rmdir( $legacy_publish_only_archive );
 update_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION, 1, false );
 $publish_only_fallback_archive = sys_get_temp_dir() . '/spacefast-wordpress-publish-only-fallback-' . uniqid();
 mkdir( $publish_only_fallback_archive );

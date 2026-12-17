@@ -73,7 +73,14 @@ final class Spacefast_Static_Publisher {
 					$needs_public_config = self::relies_on_config_public_grant( $share );
 					update_option( self::CONFIG_PUBLIC_OPTION, $needs_public_config ? 1 : 0, false );
 				} elseif ( self::is_share_permission_error( $share ) ) {
-					$needs_public_config = (bool) get_option( self::CONFIG_PUBLIC_OPTION, false );
+					$cached = get_option( self::CONFIG_PUBLIC_OPTION, null );
+					if ( null !== $cached && false !== $cached ) {
+						$needs_public_config = (bool) $cached;
+					} else {
+						$sync_state = Spacefast_Sync_State::get();
+						$needs_public_config = '' !== (string) ( $sync_state['last_version_id'] ?? '' )
+							|| 0 < (int) ( $sync_state['last_success_at'] ?? 0 );
+					}
 				} elseif ( $share['retryable'] ) {
 					$state['archive_dir'] = $root;
 					$state['publish_mode'] = $publish_mode;
