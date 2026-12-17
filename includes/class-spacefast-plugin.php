@@ -277,6 +277,7 @@ final class Spacefast_Plugin {
 			wp_clear_scheduled_hook( Spacefast_Sync_State::HOOK );
 			Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
 			Spacefast_Static_Publisher::reset();
+			delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
 			self::$change_recorded = false;
 		}
 		Spacefast_Settings::merge(

@@ -5,6 +5,7 @@ defined( 'ABSPATH' ) || exit;
 final class Spacefast_Static_Publisher {
 	const OPTION = 'spacefast_wordpress_publish_state';
 	const UPLOAD_OPTION = 'spacefast_wordpress_publish_upload';
+	const CONFIG_PUBLIC_OPTION = 'spacefast_wordpress_config_public_grant';
 	// Consecutive transient failures tolerated before a publish gives up, with
 	// an exponential wait between them (2s doubling, capped at a minute, about
 	// four minutes in all). Simply Static runs background steps back to back,
@@ -63,13 +64,25 @@ final class Spacefast_Static_Publisher {
 		if (
 			(string) ( $state['archive_dir'] ?? '' ) !== $root
 			|| (string) ( $state['publish_mode'] ?? '' ) !== $publish_mode
+			|| 'preflight' === ( $state['phase'] ?? '' )
 		) {
 			if ( ! self::has_export_config( $root ) ) {
 				$share = $client->get_space_share();
-				if ( ! $share['ok'] ) {
+				$needs_public_config = false;
+				if ( $share['ok'] ) {
+					$needs_public_config = self::relies_on_config_public_grant( $share );
+					update_option( self::CONFIG_PUBLIC_OPTION, $needs_public_config ? 1 : 0, false );
+				} elseif ( self::is_share_permission_error( $share ) ) {
+					$needs_public_config = (bool) get_option( self::CONFIG_PUBLIC_OPTION, false );
+				} elseif ( $share['retryable'] ) {
+					$state['archive_dir'] = $root;
+					$state['publish_mode'] = $publish_mode;
+					$state['phase'] = 'preflight';
+					return self::retry_or_throw( $state, $share, 'uploading' );
+				} else {
 					throw new RuntimeException( $share['message'] );
 				}
-				if ( self::relies_on_config_public_grant( $share ) ) {
+				if ( $needs_public_config ) {
 					self::write_public_config( $root );
 				}
 			}
@@ -248,6 +261,15 @@ final class Spacefast_Static_Publisher {
 	private static function has_export_config( string $root ): bool {
 		$config = $root . DIRECTORY_SEPARATOR . 'sf.jsonc';
 		return file_exists( $config ) || is_link( $config );
+	}
+
+	/** @param array{ok:bool,retryable:bool,code:string,message:string,data:array<string,mixed>} $share */
+	private static function is_share_permission_error( array $share ): bool {
+		return in_array(
+			(string) ( $share['code'] ?? '' ),
+			array( 'space_management_required', 'insufficient_scope', 'forbidden', 'http_403' ),
+			true
+		);
 	}
 
 	/** @param array<string,mixed> $share Response from GET /v1/spaces/{id}/share. */

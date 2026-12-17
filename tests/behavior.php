@@ -1169,25 +1169,83 @@ unlink( $config_public_archive . '/sf.jsonc' );
 rmdir( $config_public_archive );
 
 $share_failed_creates = 0;
+$share_attempts = 0;
 $share_failed_client = new Spacefast_Client(
-	static function ( string $url, array $args ) use ( &$share_failed_creates ): array {
+	static function ( string $url, array $args ) use ( &$share_failed_creates, &$share_attempts ): array {
 		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
-			return raw_response( 503, array( 'code' => 'service_unavailable', 'detail' => 'Share service unavailable.' ) );
+			$share_attempts++;
+			if ( 1 === $share_attempts ) {
+				return raw_response( 503, array( 'code' => 'service_unavailable', 'detail' => 'Share service unavailable.' ) );
+			}
+			return response(
+				200,
+				array(
+					'general' => array(
+						'level' => 'private',
+						'public' => array( 'on' => false, 'id' => null ),
+						'publicRules' => array(),
+					),
+				)
+			);
 		}
 		if ( 'POST' === $args['method'] && str_ends_with( $url, '/versions' ) ) {
 			$share_failed_creates++;
 		}
-		return response( 201, array( 'versionId' => 'ver_should_not_create', 'upload' => null ) );
+		return response( 201, array( 'versionId' => 'ver_after_share_retry', 'upload' => null ) );
 	}
 );
-$share_failed_threw = false;
-try {
-	Spacefast_Static_Publisher::step( $archive, $share_failed_client );
-} catch ( RuntimeException $error ) {
-	$share_failed_threw = str_contains( $error->getMessage(), 'Share service unavailable' );
-}
-check( $share_failed_threw && 0 === $share_failed_creates, 'a failed share lookup stops before creating a version without checking public config grants' );
+$share_retry_step = Spacefast_Static_Publisher::step( $archive, $share_failed_client );
+check(
+	false === $share_retry_step['done'] && 0 === $share_failed_creates && 'preflight' === ( get_option( Spacefast_Static_Publisher::OPTION )['phase'] ?? '' ),
+	'a transient 503 share lookup retries in place without creating a version'
+);
+$preflight_state = get_option( Spacefast_Static_Publisher::OPTION );
+$preflight_state['retry_at'] = time() - 1;
+update_option( Spacefast_Static_Publisher::OPTION, $preflight_state, false );
+$share_recovered_step = Spacefast_Static_Publisher::step( $archive, $share_failed_client );
+check(
+	1 === $share_failed_creates && 'ver_after_share_retry' === $share_recovered_step['version_id'],
+	'publishing proceeds once the transient share lookup recovers'
+);
 Spacefast_Static_Publisher::reset();
+
+$publish_only_creates = 0;
+$publish_only_paths = array();
+$publish_only_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( &$publish_only_creates, &$publish_only_paths ): array {
+		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
+			return raw_response( 403, array( 'code' => 'space_management_required', 'detail' => 'Access management required.' ) );
+		}
+		if ( 'POST' === $args['method'] && str_ends_with( $url, '/versions' ) ) {
+			$publish_only_creates++;
+			$decoded = json_decode( (string) $args['body'], true );
+			$publish_only_paths = array_column( $decoded['files'] ?? array(), 'path' );
+			return response( 201, array( 'versionId' => 'ver_publish_only', 'upload' => null ) );
+		}
+		return response( 200, array( 'id' => 'ver_publish_only', 'status' => 'ready', 'isCurrentProduction' => true ) );
+	}
+);
+delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
+Spacefast_Static_Publisher::step( $archive, $publish_only_client );
+check(
+	1 === $publish_only_creates && ! in_array( 'sf.jsonc', $publish_only_paths, true ) && ! file_exists( $archive . '/sf.jsonc' ),
+	'a publish-only account (403 on /share) still publishes without injecting sf.jsonc'
+);
+Spacefast_Static_Publisher::reset();
+update_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION, 1, false );
+$publish_only_fallback_archive = sys_get_temp_dir() . '/spacefast-wordpress-publish-only-fallback-' . uniqid();
+mkdir( $publish_only_fallback_archive );
+file_put_contents( $publish_only_fallback_archive . '/index.html', '<h1>Fallback Public</h1>' );
+Spacefast_Static_Publisher::step( $publish_only_fallback_archive, $publish_only_client );
+check(
+	in_array( 'sf.jsonc', $publish_only_paths, true ),
+	'a publish-only account preserves sf.jsonc when the Space was previously observed relying on a config public grant'
+);
+Spacefast_Static_Publisher::reset();
+delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
+unlink( $publish_only_fallback_archive . '/index.html' );
+unlink( $publish_only_fallback_archive . '/sf.jsonc' );
+rmdir( $publish_only_fallback_archive );
 
 $large_targets = array();
 for ( $i = 0; $i < 1000; $i++ ) {
