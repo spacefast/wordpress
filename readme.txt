@@ -3,7 +3,7 @@ Contributors: spacefast
 Tags: static site, headless cms, simply static, deployment
 Requires at least: 6.5
 Requires PHP: 8.1
-Stable tag: 0.5.8
+Stable tag: 0.5.9
 License: GPLv2 or later
 
 Publish a Simply Static export to Spacefast, or rebuild a headless site when WordPress content changes.
@@ -30,6 +30,13 @@ Both modes include a manual action in Settings > Spacefast. Headless repository 
 OAuth access is limited to the Team you authorize and the mode you choose. WordPress syncs only the selected Space and waits for a real first publish or build before showing the connection as complete. Tokens are stored in non-autoloaded options and are never displayed.
 
 == Changelog ==
+
+= 0.5.9 =
+* Store signed upload instructions separately from publish progress and upload files in bounded batches so large exports do not trip managed hosting option-write limiters.
+* Stop with a hosting-support error when publish progress cannot be saved instead of repeatedly uploading the same file.
+* Stop forcing private Spaces public on static exports; only write sf.jsonc when an existing Space relies on a previous version's config-file public grant.
+* Update Headless CMS mode to trigger repository builds through POST /v1/spaces/{id}/builds with the publish:write scope and sync WORDPRESS_URL as a Space variable instead of retired WordPress data sources.
+* Use the current /uploads/refresh endpoint when resuming static uploads.
 
 = 0.5.8 =
 * Retry transient upload and upload-refresh failures in place, with exponential backoff for about four minutes, instead of restarting the whole export as a new version.

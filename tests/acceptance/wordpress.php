@@ -42,7 +42,7 @@ spacefast_accept(
 	'Static mode requested unexpected OAuth scopes.'
 );
 spacefast_accept(
-	array( 'teams:read', 'spaces:read', 'spaces:write', 'builds:trigger', 'offline_access' ) === Spacefast_OAuth::scopes( Spacefast_Settings::MODE_HEADLESS ),
+	array( 'teams:read', 'spaces:read', 'spaces:write', 'publish:write', 'offline_access' ) === Spacefast_OAuth::scopes( Spacefast_Settings::MODE_HEADLESS ),
 	'Headless mode requested unexpected OAuth scopes.'
 );
 
@@ -66,7 +66,7 @@ Spacefast_Settings::merge(
 		'space_id' => 'spc_acceptance',
 		'space_name' => 'Acceptance Space',
 		'live_url' => 'https://acceptance.example.test',
-		'scope' => 'teams:read spaces:read spaces:write builds:trigger offline_access',
+		'scope' => 'teams:read spaces:read spaces:write publish:write offline_access',
 		'verified_at' => time(),
 	)
 );
@@ -113,8 +113,67 @@ spacefast_accept(
 );
 
 $plugin = get_plugin_data( WP_PLUGIN_DIR . '/spacefast-wordpress/spacefast-wordpress.php', false, false );
-spacefast_accept( '0.5.8' === $plugin['Version'], 'Unexpected plugin version.' );
+spacefast_accept( '0.5.9' === $plugin['Version'], 'Unexpected plugin version.' );
 spacefast_accept( 'https://github.com/spacefast/wordpress' === $plugin['UpdateURI'], 'Update URI is missing.' );
+
+$archive = sys_get_temp_dir() . '/spacefast-acceptance-' . wp_generate_uuid4();
+mkdir( $archive );
+file_put_contents( $archive . '/index.html', '<h1>Acceptance</h1>' );
+$upload_calls = 0;
+$batch_plus_one = Spacefast_Static_Publisher::UPLOAD_BATCH_MAX_FILES + 1;
+$publish_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( $batch_plus_one ): array {
+		return array(
+			'response' => array( 'code' => 201 ),
+			'body' => wp_json_encode(
+				array(
+					'versionId' => 'ver_acceptance',
+					'upload' => array(
+						'summary' => array( 'upload' => $batch_plus_one ),
+						'targets' => array_fill( 0, $batch_plus_one, array(
+							'path' => 'index.html',
+							'method' => 'PUT',
+							'url' => 'https://uploads.example.test/file',
+							'headers' => array( 'X-Signed' => str_repeat( 's', 1024 ) ),
+						) ),
+					),
+				)
+			),
+		);
+	},
+	static function () use ( &$upload_calls ): array {
+		$upload_calls++;
+		return array( 'response' => array( 'code' => 204 ), 'body' => '' );
+	}
+);
+Spacefast_Static_Publisher::reset();
+$publish_step = Spacefast_Static_Publisher::step( $archive, $publish_client );
+spacefast_accept( Spacefast_Static_Publisher::UPLOAD_BATCH_MAX_FILES === $publish_step['uploaded'], 'The first batch of files did not upload.' );
+spacefast_accept( ! file_exists( $archive . '/sf.jsonc' ), 'Static publish unexpectedly created sf.jsonc.' );
+spacefast_accept( ! isset( get_option( Spacefast_Static_Publisher::OPTION )['upload'] ), 'Progress still contains signed targets.' );
+$upload_autoload = $wpdb->get_var( $wpdb->prepare(
+	"SELECT autoload FROM {$wpdb->options} WHERE option_name = %s",
+	Spacefast_Static_Publisher::UPLOAD_OPTION
+) );
+spacefast_accept( ! in_array( $upload_autoload, array( 'yes', 'on', 'auto-on' ), true ), 'Signed upload targets are autoloaded.' );
+
+$block_progress = static fn ( $value, $old_value ) => $old_value;
+add_filter( 'pre_update_option_' . Spacefast_Static_Publisher::OPTION, $block_progress, 10, 2 );
+$blocked = false;
+try {
+	Spacefast_Static_Publisher::step( $archive, $publish_client );
+} catch ( RuntimeException $error ) {
+	$blocked = str_contains( $error->getMessage(), 'blocked option updates' );
+}
+remove_filter( 'pre_update_option_' . Spacefast_Static_Publisher::OPTION, $block_progress, 10 );
+spacefast_accept( $blocked, 'A host-blocked progress write did not stop publishing.' );
+spacefast_accept( Spacefast_Static_Publisher::UPLOAD_BATCH_MAX_FILES === get_option( Spacefast_Static_Publisher::OPTION )['uploaded'], 'A blocked write incorrectly advanced the persisted cursor.' );
+$publish_step = Spacefast_Static_Publisher::step( $archive, $publish_client );
+spacefast_accept( $batch_plus_one === $publish_step['uploaded'] && ( $batch_plus_one + 1 ) === $upload_calls, 'Publishing did not resume from the last durable cursor.' );
+Spacefast_Static_Publisher::reset();
+spacefast_accept( false === get_option( Spacefast_Static_Publisher::UPLOAD_OPTION ), 'Reset retained signed upload targets.' );
+unlink( $archive . '/index.html' );
+rmdir( $archive );
 
 Spacefast_Settings::disconnect();
 fwrite( STDOUT, "Spacefast WordPress container acceptance: PASS\n" );
