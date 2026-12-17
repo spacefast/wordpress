@@ -679,14 +679,17 @@ final class Spacefast_Plugin {
 			if ( ! empty( $snapshot['settings_pending'] ) && Spacefast_OAuth::has_scope( 'spaces:write' ) ) {
 				$settings_sync = self::sync_space_settings();
 				if ( ! $settings_sync['ok'] ) {
+					$tracking_build = 'building' === (string) $snapshot['last_status'] && '' !== (string) $snapshot['last_build_id'];
 					Spacefast_Sync_State::mutate(
 						static function ( array $state ) use ( $settings_sync ): array {
-							$state['last_status'] = 'blocked';
+							if ( 'building' !== (string) $state['last_status'] || '' === (string) $state['last_build_id'] ) {
+								$state['last_status'] = 'blocked';
+							}
 							$state['last_message'] = $settings_sync['message'];
 							return $state;
 						}
 					);
-					if ( $settings_sync['retryable'] ) self::schedule( time() + 60 );
+					if ( $settings_sync['retryable'] || $tracking_build ) self::schedule( time() + 60 );
 					return;
 				}
 				$snapshot = Spacefast_Sync_State::get();

@@ -34,7 +34,7 @@ OAuth access is limited to the Team you authorize and the mode you choose. WordP
 = 0.5.9 =
 * Store signed upload instructions separately from publish progress and upload files in bounded batches so large exports do not trip managed hosting option-write limiters.
 * Stop with a hosting-support error when publish progress cannot be saved instead of repeatedly uploading the same file.
-* Stop writing a synthetic sf.jsonc into static exports so existing Space access settings (such as private Spaces) are preserved.
+* Stop forcing private Spaces public on static exports; only write sf.jsonc when an existing Space relies on a previous version's config-file public grant.
 * Update Headless CMS mode to trigger repository builds through POST /v1/spaces/{id}/builds with the publish:write scope and sync WORDPRESS_URL as a Space variable instead of retired WordPress data sources.
 * Use the current /uploads/refresh endpoint when resuming static uploads.
 

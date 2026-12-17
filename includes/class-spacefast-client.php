@@ -142,6 +142,12 @@ final class Spacefast_Client {
 		return $this->request( 'GET', '/v1/spaces/' . rawurlencode( (string) $settings['space_id'] ) );
 	}
 
+	/** @return array{ok:bool,retryable:bool,code:string,message:string,data:array<string,mixed>} */
+	public function get_space_share(): array {
+		$settings = Spacefast_Settings::get();
+		return $this->request( 'GET', '/v1/spaces/' . rawurlencode( (string) $settings['space_id'] ) . '/share' );
+	}
+
 	/**
 	 * @param array<string,mixed> $body Space settings patch.
 	 * @return array{ok:bool,retryable:bool,code:string,message:string,data:array<string,mixed>}

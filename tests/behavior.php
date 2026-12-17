@@ -687,6 +687,41 @@ check(
 	array( 'value' => 'https://wp.example.test', 'secret' => false ) === $wp_url_var,
 	'WORDPRESS_URL variable is synced as a non-secret Space variable'
 );
+Spacefast_Sync_State::save(
+	array_merge(
+		Spacefast_Sync_State::defaults(),
+		array(
+			'desired' => 2,
+			'delivered' => 2,
+			'settings_pending' => true,
+			'last_status' => 'building',
+			'last_build_id' => 'bld_inflight',
+		)
+	)
+);
+$GLOBALS['spacefast_scheduled'] = array();
+$GLOBALS['spacefast_remote_handler'] = static function ( string $url, array $args ): array {
+	if ( 'GET' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo' ) ) {
+		return response( 200, array( 'id' => 'spc_demo', 'title' => 'Old', 'config' => array(), 'settingsDigest' => str_repeat( 'c', 64 ) ) );
+	}
+	if ( 'PATCH' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo' ) ) {
+		return response( 200, array( 'id' => 'spc_demo', 'title' => 'Demo Blog', 'liveUrl' => 'https://demo.spacefast.site' ) );
+	}
+	if ( 'PUT' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo/variables/WORDPRESS_URL' ) ) {
+		return response( 503, array( 'code' => 'service_unavailable', 'detail' => 'Temporary variable outage.' ) );
+	}
+	return response( 404, array( 'code' => 'not_found' ) );
+};
+Spacefast_Plugin::deliver();
+$inflight_state = Spacefast_Sync_State::get();
+check(
+	'building' === $inflight_state['last_status'] && 'bld_inflight' === $inflight_state['last_build_id'],
+	'a settings-sync failure during an active headless build preserves build tracking'
+);
+check(
+	false !== wp_next_scheduled( Spacefast_Sync_State::HOOK ),
+	'a settings-sync failure during an active headless build stays scheduled for polling and retry'
+);
 $GLOBALS['spacefast_remote_handler'] = null;
 
 Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
@@ -979,6 +1014,18 @@ $static_requests = array();
 $static_client = new Spacefast_Client(
 	static function ( string $url, array $args ) use ( &$static_requests ): array {
 		$static_requests[] = array( $url, $args );
+		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
+			return response(
+				200,
+				array(
+					'general' => array(
+						'level' => 'private',
+						'public' => array( 'on' => false, 'id' => null ),
+						'publicRules' => array(),
+					),
+				)
+			);
+		}
 		if ( 'GET' === $args['method'] ) {
 			return response(
 				200,
@@ -1055,7 +1102,7 @@ $publish_done = Spacefast_Static_Publisher::step( $archive, $static_client );
 check( true === $publish_done['done'], 'finishes only after the version is ready' );
 check( 'ver_static' === $publish_done['version_id'], 'retains the Spacefast version receipt' );
 check( 'live' === $publish_done['status'], 'distinguishes live activation from upload acceptance' );
-$create_body = json_decode( $static_requests[0][1]['body'], true );
+$create_body = json_decode( $static_requests[1][1]['body'], true );
 check( 'snapshot' === $create_body['publishMode'], 'publishes the export as an exact snapshot' );
 check( array( 'channel' => 'live' ) === $create_body['finalize'], 'requests live auto-finalize up front' );
 check(
@@ -1063,13 +1110,63 @@ check(
 	'attributes the published version to its public WordPress site'
 );
 check(
-	str_ends_with( $static_requests[1][3], '/index.html' ),
+	str_ends_with( $static_requests[2][3], '/index.html' ),
 	'uploads only the file named by the opaque server target'
 );
 check(
-	str_ends_with( $static_requests[3][3], '/assets/app.js' ),
+	str_ends_with( $static_requests[4][3], '/assets/app.js' ),
 	'uploads the next opaque target after resuming'
 );
+check(
+	! file_exists( $archive . '/sf.jsonc' ),
+	'a private Space does not receive a synthetic sf.jsonc during snapshot publish'
+);
+
+$config_public_archive = sys_get_temp_dir() . '/spacefast-wordpress-config-public-' . uniqid();
+mkdir( $config_public_archive );
+file_put_contents( $config_public_archive . '/index.html', '<h1>Legacy Public</h1>' );
+$config_public_manifest_paths = array();
+$config_public_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( &$config_public_manifest_paths ): array {
+		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
+			return response(
+				200,
+				array(
+					'general' => array(
+						'level' => 'private',
+						'public' => array( 'on' => false, 'id' => null ),
+						'publicRules' => array(
+							array(
+								'id' => 'grt_cfg',
+								'paths' => array( '/**' ),
+								'exclude' => array(),
+								'role' => 'viewer',
+								'source' => array( 'kind' => 'config', 'editable' => false, 'label' => 'sf.jsonc' ),
+							),
+						),
+					),
+				)
+			);
+		}
+		if ( 'POST' === $args['method'] && str_ends_with( $url, '/versions' ) ) {
+			$decoded = json_decode( (string) $args['body'], true );
+			$config_public_manifest_paths = array_column( $decoded['files'] ?? array(), 'path' );
+			return response( 201, array( 'versionId' => 'ver_cfg_public', 'upload' => null ) );
+		}
+		return response( 200, array( 'id' => 'ver_cfg_public', 'status' => 'ready', 'isCurrentProduction' => true ) );
+	}
+);
+Spacefast_Static_Publisher::reset();
+Spacefast_Static_Publisher::step( $config_public_archive, $config_public_client );
+check(
+	in_array( 'sf.jsonc', $config_public_manifest_paths, true )
+		&& 'public' === ( json_decode( (string) file_get_contents( $config_public_archive . '/sf.jsonc' ), true )['access'] ?? '' ),
+	'a previously public Space relying on a config grant stays public after an upgraded snapshot publish'
+);
+Spacefast_Static_Publisher::reset();
+unlink( $config_public_archive . '/index.html' );
+unlink( $config_public_archive . '/sf.jsonc' );
+rmdir( $config_public_archive );
 
 $large_targets = array();
 for ( $i = 0; $i < 1000; $i++ ) {

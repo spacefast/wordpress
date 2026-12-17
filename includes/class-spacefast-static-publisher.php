@@ -64,6 +64,9 @@ final class Spacefast_Static_Publisher {
 			(string) ( $state['archive_dir'] ?? '' ) !== $root
 			|| (string) ( $state['publish_mode'] ?? '' ) !== $publish_mode
 		) {
+			if ( ! self::has_export_config( $root ) && self::relies_on_config_public_grant( $client->get_space_share() ) ) {
+				self::write_public_config( $root );
+			}
 			$manifest = self::manifest( $root );
 			$event_id = (string) wp_generate_uuid4();
 			$result = $client->create_static_version( $manifest, $event_id, $publish_mode );
@@ -233,6 +236,47 @@ final class Spacefast_Static_Publisher {
 	private static function save_option( string $name, $value ): void {
 		if ( ! update_option( $name, $value, false ) && get_option( $name, null ) !== $value ) {
 			throw new RuntimeException( 'Spacefast could not save publish progress. Ask your hosting support to check for blocked option updates before retrying.' );
+		}
+	}
+
+	private static function has_export_config( string $root ): bool {
+		$config = $root . DIRECTORY_SEPARATOR . 'sf.jsonc';
+		return file_exists( $config ) || is_link( $config );
+	}
+
+	/** @param array<string,mixed> $share Response from GET /v1/spaces/{id}/share. */
+	private static function relies_on_config_public_grant( array $share ): bool {
+		if ( empty( $share['ok'] ) || ! is_array( $share['data'] ?? null ) ) {
+			return false;
+		}
+		$general = is_array( $share['data']['general'] ?? null ) ? $share['data']['general'] : array();
+		$public = is_array( $general['public'] ?? null ) ? $general['public'] : array();
+		if ( ! empty( $public['on'] ) ) {
+			return false;
+		}
+		$rules = is_array( $general['publicRules'] ?? null ) ? $general['publicRules'] : array();
+		foreach ( $rules as $rule ) {
+			if ( ! is_array( $rule ) ) {
+				continue;
+			}
+			$source = is_array( $rule['source'] ?? null ) ? $rule['source'] : array();
+			if ( 'config' !== (string) ( $source['kind'] ?? '' ) ) {
+				continue;
+			}
+			$paths = is_array( $rule['paths'] ?? null ) ? $rule['paths'] : array();
+			$exclude = is_array( $rule['exclude'] ?? null ) ? $rule['exclude'] : array();
+			if ( in_array( '/**', $paths, true ) && array() === $exclude ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static function write_public_config( string $root ): void {
+		$config = $root . DIRECTORY_SEPARATOR . 'sf.jsonc';
+		$written = file_put_contents( $config, "{\n  \"access\": \"public\"\n}\n", LOCK_EX );
+		if ( false === $written ) {
+			throw new RuntimeException( 'The generated export could not preserve public access on Spacefast.' );
 		}
 	}
 
