@@ -1138,7 +1138,7 @@ $config_public_client = new Spacefast_Client(
 						'publicRules' => array(
 							array(
 								'id' => 'grt_cfg',
-								'paths' => array( '/**' ),
+								'paths' => array( '/' ),
 								'exclude' => array(),
 								'role' => 'viewer',
 								'source' => array( 'kind' => 'config', 'editable' => false, 'label' => 'sf.jsonc' ),
@@ -1167,6 +1167,27 @@ Spacefast_Static_Publisher::reset();
 unlink( $config_public_archive . '/index.html' );
 unlink( $config_public_archive . '/sf.jsonc' );
 rmdir( $config_public_archive );
+
+$share_failed_creates = 0;
+$share_failed_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( &$share_failed_creates ): array {
+		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
+			return raw_response( 503, array( 'code' => 'service_unavailable', 'detail' => 'Share service unavailable.' ) );
+		}
+		if ( 'POST' === $args['method'] && str_ends_with( $url, '/versions' ) ) {
+			$share_failed_creates++;
+		}
+		return response( 201, array( 'versionId' => 'ver_should_not_create', 'upload' => null ) );
+	}
+);
+$share_failed_threw = false;
+try {
+	Spacefast_Static_Publisher::step( $archive, $share_failed_client );
+} catch ( RuntimeException $error ) {
+	$share_failed_threw = str_contains( $error->getMessage(), 'Share service unavailable' );
+}
+check( $share_failed_threw && 0 === $share_failed_creates, 'a failed share lookup stops before creating a version without checking public config grants' );
+Spacefast_Static_Publisher::reset();
 
 $large_targets = array();
 for ( $i = 0; $i < 1000; $i++ ) {

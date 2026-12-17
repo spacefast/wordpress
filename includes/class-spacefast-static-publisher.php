@@ -64,8 +64,14 @@ final class Spacefast_Static_Publisher {
 			(string) ( $state['archive_dir'] ?? '' ) !== $root
 			|| (string) ( $state['publish_mode'] ?? '' ) !== $publish_mode
 		) {
-			if ( ! self::has_export_config( $root ) && self::relies_on_config_public_grant( $client->get_space_share() ) ) {
-				self::write_public_config( $root );
+			if ( ! self::has_export_config( $root ) ) {
+				$share = $client->get_space_share();
+				if ( ! $share['ok'] ) {
+					throw new RuntimeException( $share['message'] );
+				}
+				if ( self::relies_on_config_public_grant( $share ) ) {
+					self::write_public_config( $root );
+				}
 			}
 			$manifest = self::manifest( $root );
 			$event_id = (string) wp_generate_uuid4();
@@ -265,7 +271,7 @@ final class Spacefast_Static_Publisher {
 			}
 			$paths = is_array( $rule['paths'] ?? null ) ? $rule['paths'] : array();
 			$exclude = is_array( $rule['exclude'] ?? null ) ? $rule['exclude'] : array();
-			if ( in_array( '/**', $paths, true ) && array() === $exclude ) {
+			if ( ( in_array( '/', $paths, true ) || in_array( '/**', $paths, true ) ) && array() === $exclude ) {
 				return true;
 			}
 		}
