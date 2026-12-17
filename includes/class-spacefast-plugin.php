@@ -491,11 +491,14 @@ final class Spacefast_Plugin {
 			$current = $client->get_space();
 			if ( ! $current['ok'] ) return $current;
 			$space = $current['data'];
+			$settings = Spacefast_Settings::get();
+			$snapshot = Spacefast_Site_Settings::snapshot();
+			$mode = Spacefast_Settings::mode();
 			$body = Spacefast_Site_Settings::patch(
 				$space,
-				Spacefast_Settings::get(),
-				Spacefast_Site_Settings::snapshot(),
-				Spacefast_Settings::mode()
+				$settings,
+				$snapshot,
+				$mode
 			);
 			$result = $client->update_space( $body );
 			if ( ! $result['ok'] && 'name_managed_by_config' === $result['code'] && isset( $body['title'] ) ) {
@@ -503,6 +506,10 @@ final class Spacefast_Plugin {
 				$result = $client->update_space( $body );
 			}
 			if ( $result['ok'] ) {
+				if ( Spacefast_Settings::MODE_HEADLESS === $mode && ! empty( $settings['sync_source'] ) && '' !== $snapshot['source_url'] ) {
+					$variable = $client->set_space_variable( 'WORDPRESS_URL', $snapshot['source_url'], false );
+					if ( ! $variable['ok'] ) return $variable;
+				}
 				$updated = $result['data'];
 				Spacefast_Settings::merge(
 					array(
@@ -1174,8 +1181,8 @@ final class Spacefast_Plugin {
 					</div>
 				</div>
 				<h2><?php esc_html_e( 'WordPress sync', 'spacefast-wordpress' ); ?></h2>
-				<?php if ( ! Spacefast_OAuth::has_scope( 'spaces:write' ) ) : ?>
-					<div class="notice notice-warning inline" style="max-width:720px"><p><?php esc_html_e( 'Reconnect once to let WordPress keep this Space’s settings in sync.', 'spacefast-wordpress' ); ?></p><?php self::oauth_action_form( $mode, __( 'Reconnect Spacefast', 'spacefast-wordpress' ) ); ?></div>
+				<?php if ( ! Spacefast_OAuth::has_scope( 'spaces:write' ) || ( ! $static_mode && ! Spacefast_OAuth::has_scope( 'publish:write' ) ) ) : ?>
+					<div class="notice notice-warning inline" style="max-width:720px"><p><?php esc_html_e( 'Reconnect once to update Spacefast permissions for this Space.', 'spacefast-wordpress' ); ?></p><?php self::oauth_action_form( $mode, __( 'Reconnect Spacefast', 'spacefast-wordpress' ) ); ?></div>
 				<?php endif; ?>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="max-width:720px">
 					<input type="hidden" name="action" value="spacefast_wordpress_save_settings">

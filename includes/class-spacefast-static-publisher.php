@@ -14,6 +14,11 @@ final class Spacefast_Static_Publisher {
 	// Upload rounds the completion check may request before the publish gives
 	// up on files the runtime keeps reporting as missing.
 	const MAX_COMPLETION_ROUNDS = 3;
+	// Bound how many files upload per Simply Static step before checkpointing
+	// progress, so large exports neither trip host option-write limiters nor
+	// exceed a single background request's time budget.
+	const UPLOAD_BATCH_MAX_FILES = 25;
+	const UPLOAD_BATCH_MAX_SECONDS = 5.0;
 
 	/**
 	 * Advance one bounded step of a Simply Static publish.
@@ -119,19 +124,32 @@ final class Spacefast_Static_Publisher {
 		$next_target = max( 0, (int) ( $state['next_target'] ?? 0 ) );
 
 		if ( isset( $targets[ $next_target ] ) && is_array( $targets[ $next_target ] ) ) {
-			$target = $targets[ $next_target ];
-			$path = self::target_file( $root, (string) ( $target['path'] ?? '' ) );
-			$result = $client->upload_static_file( $target, $path );
-			if ( ! $result['ok'] ) {
-				if ( in_array( $result['code'], array( 'upload_http_401', 'upload_http_403' ), true ) ) {
-					$state['resume_pending'] = true;
-					return self::resume( $state, $client );
+			$batch_start = microtime( true );
+			$batch_count = 0;
+			while (
+				$batch_count < self::UPLOAD_BATCH_MAX_FILES
+				&& isset( $targets[ $next_target ] )
+				&& is_array( $targets[ $next_target ] )
+			) {
+				if ( $batch_count > 0 && ( microtime( true ) - $batch_start ) >= self::UPLOAD_BATCH_MAX_SECONDS ) {
+					break;
 				}
-				return self::retry_or_throw( $state, $result, 'uploading' );
+				$target = $targets[ $next_target ];
+				$path = self::target_file( $root, (string) ( $target['path'] ?? '' ) );
+				$result = $client->upload_static_file( $target, $path );
+				if ( ! $result['ok'] ) {
+					if ( in_array( $result['code'], array( 'upload_http_401', 'upload_http_403' ), true ) ) {
+						$state['resume_pending'] = true;
+						return self::resume( $state, $client );
+					}
+					return self::retry_or_throw( $state, $result, 'uploading' );
+				}
+				$state['retries'] = 0;
+				$next_target++;
+				$state['next_target'] = $next_target;
+				$state['uploaded'] = (int) ( $state['uploaded'] ?? 0 ) + 1;
+				$batch_count++;
 			}
-			$state['retries'] = 0;
-			$state['next_target'] = $next_target + 1;
-			$state['uploaded'] = (int) ( $state['uploaded'] ?? 0 ) + 1;
 			self::save_state( $state );
 			return array(
 				'done' => false,
@@ -155,7 +173,6 @@ final class Spacefast_Static_Publisher {
 	 */
 	public static function manifest( string $archive_dir ): array {
 		$root = self::archive_root( $archive_dir );
-		self::ensure_public_config( $root );
 		$files = array();
 		$iterator = new RecursiveIteratorIterator(
 			new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS )
@@ -216,20 +233,6 @@ final class Spacefast_Static_Publisher {
 	private static function save_option( string $name, $value ): void {
 		if ( ! update_option( $name, $value, false ) && get_option( $name, null ) !== $value ) {
 			throw new RuntimeException( 'Spacefast could not save publish progress. Ask your hosting support to check for blocked option updates before retrying.' );
-		}
-	}
-
-	private static function ensure_public_config( string $root ): void {
-		$config = $root . DIRECTORY_SEPARATOR . 'sf.jsonc';
-		if ( file_exists( $config ) || is_link( $config ) ) {
-			if ( ! is_file( $config ) || is_link( $config ) || ! is_readable( $config ) ) {
-				throw new RuntimeException( 'The generated Spacefast configuration is not a readable file.' );
-			}
-			return;
-		}
-		$written = file_put_contents( $config, "{\n  \"access\": \"public\"\n}\n", LOCK_EX );
-		if ( false === $written ) {
-			throw new RuntimeException( 'The generated export could not be made public on Spacefast.' );
 		}
 	}
 
