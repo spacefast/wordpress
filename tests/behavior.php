@@ -1236,6 +1236,19 @@ Spacefast_Static_Publisher::reset();
 Spacefast_Sync_State::save(
 	array_merge(
 		Spacefast_Sync_State::defaults(),
+		array( 'last_version_id' => 'ver_publish_only', 'last_success_at' => time() )
+	)
+);
+Spacefast_Static_Publisher::step( $archive, $publish_only_client );
+check(
+	2 === $publish_only_creates && ! in_array( 'sf.jsonc', $publish_only_paths, true ) && ! file_exists( $archive . '/sf.jsonc' ),
+	'a fresh publish-only install stays private on its second publish instead of being misclassified as a legacy upgrade'
+);
+Spacefast_Static_Publisher::reset();
+delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
+Spacefast_Sync_State::save(
+	array_merge(
+		Spacefast_Sync_State::defaults(),
 		array( 'last_version_id' => 'ver_legacy_058', 'last_success_at' => time() - 3600 )
 	)
 );

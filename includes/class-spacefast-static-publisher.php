@@ -80,6 +80,7 @@ final class Spacefast_Static_Publisher {
 						$sync_state = Spacefast_Sync_State::get();
 						$needs_public_config = '' !== (string) ( $sync_state['last_version_id'] ?? '' )
 							|| 0 < (int) ( $sync_state['last_success_at'] ?? 0 );
+						update_option( self::CONFIG_PUBLIC_OPTION, $needs_public_config ? 1 : 0, false );
 					}
 				} elseif ( $share['retryable'] ) {
 					$state['archive_dir'] = $root;
