@@ -277,6 +277,7 @@ final class Spacefast_Plugin {
 			wp_clear_scheduled_hook( Spacefast_Sync_State::HOOK );
 			Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
 			Spacefast_Static_Publisher::reset();
+			delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
 			self::$change_recorded = false;
 		}
 		Spacefast_Settings::merge(
@@ -520,11 +521,14 @@ final class Spacefast_Plugin {
 			$current = $client->get_space();
 			if ( ! $current['ok'] ) return $current;
 			$space = $current['data'];
+			$settings = Spacefast_Settings::get();
+			$snapshot = Spacefast_Site_Settings::snapshot();
+			$mode = Spacefast_Settings::mode();
 			$body = Spacefast_Site_Settings::patch(
 				$space,
-				Spacefast_Settings::get(),
-				Spacefast_Site_Settings::snapshot(),
-				Spacefast_Settings::mode()
+				$settings,
+				$snapshot,
+				$mode
 			);
 			$result = $client->update_space( $body );
 			if ( ! $result['ok'] && 'name_managed_by_config' === $result['code'] && isset( $body['title'] ) ) {
@@ -532,6 +536,10 @@ final class Spacefast_Plugin {
 				$result = $client->update_space( $body );
 			}
 			if ( $result['ok'] ) {
+				if ( Spacefast_Settings::MODE_HEADLESS === $mode && ! empty( $settings['sync_source'] ) && '' !== $snapshot['source_url'] ) {
+					$variable = $client->set_space_variable( 'WORDPRESS_URL', $snapshot['source_url'], false );
+					if ( ! $variable['ok'] ) return $variable;
+				}
 				$updated = $result['data'];
 				Spacefast_Settings::merge(
 					array(
@@ -701,14 +709,17 @@ final class Spacefast_Plugin {
 			if ( ! empty( $snapshot['settings_pending'] ) && Spacefast_OAuth::has_scope( 'spaces:write' ) ) {
 				$settings_sync = self::sync_space_settings();
 				if ( ! $settings_sync['ok'] ) {
+					$tracking_build = 'building' === (string) $snapshot['last_status'] && '' !== (string) $snapshot['last_build_id'];
 					Spacefast_Sync_State::mutate(
 						static function ( array $state ) use ( $settings_sync ): array {
-							$state['last_status'] = 'blocked';
+							if ( 'building' !== (string) $state['last_status'] || '' === (string) $state['last_build_id'] ) {
+								$state['last_status'] = 'blocked';
+							}
 							$state['last_message'] = $settings_sync['message'];
 							return $state;
 						}
 					);
-					if ( $settings_sync['retryable'] ) self::schedule( time() + 60 );
+					if ( $settings_sync['retryable'] || $tracking_build ) self::schedule( time() + 60 );
 					return;
 				}
 				$snapshot = Spacefast_Sync_State::get();
@@ -1203,8 +1214,8 @@ final class Spacefast_Plugin {
 					</div>
 				</div>
 				<h2><?php esc_html_e( 'WordPress sync', 'spacefast-wordpress' ); ?></h2>
-				<?php if ( ! Spacefast_OAuth::has_scope( 'spaces:write' ) ) : ?>
-					<div class="notice notice-warning inline" style="max-width:720px"><p><?php esc_html_e( 'Reconnect once to let WordPress keep this Space’s settings in sync.', 'spacefast-wordpress' ); ?></p><?php self::oauth_action_form( $mode, __( 'Reconnect Spacefast', 'spacefast-wordpress' ) ); ?></div>
+				<?php if ( ! Spacefast_OAuth::has_scope( 'spaces:write' ) || ( ! $static_mode && ! Spacefast_OAuth::has_scope( 'publish:write' ) ) ) : ?>
+					<div class="notice notice-warning inline" style="max-width:720px"><p><?php esc_html_e( 'Reconnect once to update Spacefast permissions for this Space.', 'spacefast-wordpress' ); ?></p><?php self::oauth_action_form( $mode, __( 'Reconnect Spacefast', 'spacefast-wordpress' ) ); ?></div>
 				<?php endif; ?>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" style="max-width:720px">
 					<input type="hidden" name="action" value="spacefast_wordpress_save_settings">

@@ -52,6 +52,13 @@ OAuth access is limited to the Team you authorize and the mode you choose. WordP
 * Add wp spacefast status, publish, build, sync-settings, and disconnect commands.
 * Share manual delivery actions with wp-admin and support bounded CLI waits with inline Simply Static processing.
 
+= 0.5.9 =
+* Store signed upload instructions separately from publish progress and upload files in bounded batches so large exports do not trip managed hosting option-write limiters.
+* Stop with a hosting-support error when publish progress cannot be saved instead of repeatedly uploading the same file.
+* Stop forcing private Spaces public on static exports; only write sf.jsonc when an existing Space relies on a previous version's config-file public grant.
+* Update Headless CMS mode to trigger repository builds through POST /v1/spaces/{id}/builds with the publish:write scope and sync WORDPRESS_URL as a Space variable instead of retired WordPress data sources.
+* Use the current /uploads/refresh endpoint when resuming static uploads.
+
 = 0.5.8 =
 * Retry transient upload and upload-refresh failures in place, with exponential backoff for about four minutes, instead of restarting the whole export as a new version.
 * Once every file has uploaded, ask Spacefast which files it still lacks, upload any it names, and let that check trigger activation instead of depending on the upload-completion signal alone.
