@@ -1059,6 +1059,13 @@ final class Spacefast_Plugin {
 			);
 			$started = \Simply_Static\Plugin::instance()->run_static_export();
 			if ( ! $started ) {
+				Spacefast_Sync_State::mutate(
+					static function ( array $state ): array {
+						$state['active_review'] = null;
+						$state['active_source'] = 'manual';
+						return $state;
+					}
+				);
 				self::schedule( time() + 60 );
 				return;
 			}
@@ -1234,6 +1241,10 @@ final class Spacefast_Plugin {
 				$state['last_status'] = 'blocked';
 				$state['last_message'] = $message;
 				$state['active_generation'] = 0;
+				// The aborted export no longer owns the next one, so an export
+				// started directly in Simply Static is recorded as manual.
+				$state['active_review'] = null;
+				$state['active_source'] = 'manual';
 				return $state;
 			}
 		);
