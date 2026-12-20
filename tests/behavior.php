@@ -1452,6 +1452,16 @@ $fallback_static_ack = Spacefast_Sync_State::acknowledge_static(
 );
 check( 4 === $fallback_static_ack['delivered'], 'static completion falls back to the desired generation when the exporter start hook is absent' );
 check( 'live' === $fallback_static_ack['last_status'], 'a missing exporter start hook cannot create a publish loop' );
+$staged_ack = Spacefast_Sync_State::acknowledge_static(
+	array_merge(
+		Spacefast_Sync_State::defaults(),
+		array( 'desired' => 1, 'last_version_id' => 'ver_live', 'last_success_at' => 1000 )
+	),
+	'ver_review',
+	'staged'
+);
+check( 'ver_review' === $staged_ack['staged_version_id'], 'staging records the staged version id' );
+check( 'ver_live' === $staged_ack['last_version_id'] && 1000 === $staged_ack['last_success_at'], 'staging leaves the live version id and last publish time alone' );
 
 eval(
 	'namespace Simply_Static {

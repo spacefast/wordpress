@@ -131,16 +131,19 @@ final class Spacefast_Sync_State {
 		$state['next_at'] = 0;
 		$state['last_status'] = (int) $state['desired'] > (int) $state['delivered'] ? 'pending' : $status;
 		$state['last_message'] = '';
-		$state['last_version_id'] = $version_id;
+		// A staged version is not live yet, so it must not show as the last
+		// published version or move the last publish time.
 		if ( 'staged' === $status ) {
 			$state['staged_version_id'] = $version_id;
+		} else {
+			$state['last_version_id'] = $version_id;
+			$state['last_success_at'] = time();
 		}
 		if ( '' !== $version_id ) {
 			$state['version_sources'][ $version_id ] = $state['active_source'];
 			$state['version_sources'] = array_slice( $state['version_sources'], -20, null, true );
 		}
 		$state['active_review'] = null;
-		$state['last_success_at'] = time();
 		$state['active_generation'] = 0;
 		return $state;
 	}
