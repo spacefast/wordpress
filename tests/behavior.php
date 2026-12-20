@@ -1831,6 +1831,14 @@ update_option( Spacefast_Plugin::APPROVAL_OPTION, $pending );
 $_POST = array( '_wpnonce' => 'spacefast_wordpress_finish_approval', 'approval_request' => $request_a );
 $early = $finish->invoke( null, $approval_client );
 check( ! $early['ok'] && 'approval_pending' === $early['code'] && null !== Spacefast_Plugin::pending_approval(), 'finishing before approval keeps the request open' );
+foreach ( array( 503, 429 ) as $retry_status ) {
+	$flaky = new Spacefast_Client( static fn(): array => response( $retry_status, array( 'code' => 'unavailable' ) ) );
+	$retried = $finish->invoke( null, $flaky );
+	check( ! $retried['ok'] && $retried['retryable'] && $pending === Spacefast_Plugin::pending_approval(), "a retryable {$retry_status} keeps the approval request for the next Finish" );
+}
+$gone = new Spacefast_Client( static fn(): array => response( 404, array( 'code' => 'not_found' ) ) );
+check( ! $finish->invoke( null, $gone )['ok'] && null === Spacefast_Plugin::pending_approval(), 'a terminal rejection clears the approval request' );
+update_option( Spacefast_Plugin::APPROVAL_OPTION, $pending );
 $approval_state = 'approved';
 $finished = $finish->invoke( null, $approval_client );
 $last = end( $approval_requests );

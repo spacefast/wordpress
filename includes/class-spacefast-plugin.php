@@ -262,7 +262,9 @@ final class Spacefast_Plugin {
 			return array( 'ok' => false, 'code' => 'approval_changed', 'message' => __( 'A different approval request is open now. Reload this page and check it before choosing Finish.', 'spacefast-wordpress' ) );
 		}
 		$result = self::version_action( (string) $approval['action'], $client, $approval );
-		if ( 'approval_pending' !== ( $result['code'] ?? '' ) ) delete_option( self::APPROVAL_OPTION );
+		// Keep the token and idempotency key while a retry can still finish it: the
+		// approval is pending, or a network error, 429 or 5xx stopped this attempt.
+		if ( 'approval_pending' !== ( $result['code'] ?? '' ) && empty( $result['retryable'] ) ) delete_option( self::APPROVAL_OPTION );
 		return $result + array( 'action' => $approval['action'] );
 	}
 
