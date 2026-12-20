@@ -145,6 +145,12 @@ final class Spacefast_Client {
 		return $this->request( 'GET', '/v1/spaces/' . rawurlencode( (string) $settings['space_id'] ) );
 	}
 
+	/** @return array{ok:bool,retryable:bool,code:string,message:string,data:array<string,mixed>} */
+	public function get_space_share(): array {
+		$settings = Spacefast_Settings::get();
+		return $this->request( 'GET', '/v1/spaces/' . rawurlencode( (string) $settings['space_id'] ) . '/share' );
+	}
+
 	/**
 	 * @param array<string,mixed> $body Space settings patch.
 	 * @return array{ok:bool,retryable:bool,code:string,message:string,data:array<string,mixed>}
@@ -155,6 +161,19 @@ final class Spacefast_Client {
 			'PATCH',
 			'/v1/spaces/' . rawurlencode( (string) $settings['space_id'] ),
 			$body
+		);
+	}
+
+	/** @return array{ok:bool,retryable:bool,code:string,message:string,data:array<string,mixed>} */
+	public function set_space_variable( string $name, string $value, bool $secret = false ): array {
+		$settings = Spacefast_Settings::get();
+		return $this->request(
+			'PUT',
+			'/v1/spaces/' . rawurlencode( (string) $settings['space_id'] ) . '/variables/' . rawurlencode( $name ),
+			array(
+				'value' => $value,
+				'secret' => $secret,
+			)
 		);
 	}
 
@@ -203,12 +222,38 @@ final class Spacefast_Client {
 	 */
 	public function repository_health(): array {
 		$settings = Spacefast_Settings::get();
-		$space_id = rawurlencode( $settings['space_id'] );
-		$source_url = rawurlencode( untrailingslashit( home_url() ) );
-		return $this->request(
+		$space_id = rawurlencode( (string) $settings['space_id'] );
+		$result = $this->request(
 			'GET',
-			"/v1/spaces/{$space_id}/builds/wordpress?sourceUrl={$source_url}"
+			"/v1/spaces/{$space_id}/source/connection"
 		);
+		if ( ! $result['ok'] ) {
+			if ( in_array( $result['code'], array( 'http_404', 'not_found', 'repository_connection_not_found' ), true ) ) {
+				$result['message'] = 'Connect a Git repository to this Space before triggering headless builds.';
+			}
+			return $result;
+		}
+		$connection_id = (string) ( $result['data']['id'] ?? '' );
+		if ( ! preg_match( '/^rpc_[A-Za-z0-9_-]+$/', $connection_id ) ) {
+			return array(
+				'ok' => false,
+				'retryable' => false,
+				'code' => 'missing_repository_connection',
+				'message' => 'Connect a Git repository to this Space before triggering headless builds.',
+				'data' => array(),
+			);
+		}
+		$access_status = (string) ( $result['data']['providerAccessStatus'] ?? 'active' );
+		if ( '' !== $access_status && 'active' !== $access_status ) {
+			return array(
+				'ok' => false,
+				'retryable' => false,
+				'code' => 'repository_access_' . $access_status,
+				'message' => 'Reconnect the Git repository in Spacefast before triggering headless builds.',
+				'data' => array(),
+			);
+		}
+		return $result;
 	}
 
 	/**
@@ -230,12 +275,19 @@ final class Spacefast_Client {
 		if ( ! $health['ok'] ) {
 			return $health;
 		}
+		$connection_id = (string) ( $health['data']['id'] ?? '' );
 		$settings = Spacefast_Settings::get();
 		$result = $this->request(
 			'POST',
-			'/v1/spaces/' . rawurlencode( $settings['space_id'] ) . '/builds/wordpress',
+			'/v1/spaces/' . rawurlencode( (string) $settings['space_id'] ) . '/builds',
 			array(
-				'sourceUrl' => untrailingslashit( home_url() ),
+				'input' => array(
+					'kind' => 'repository',
+					'repositoryConnectionId' => $connection_id,
+				),
+				'target' => array(
+					'channel' => 'live',
+				),
 			),
 			array( 'Idempotency-Key' => $event_id )
 		);
@@ -343,7 +395,7 @@ final class Spacefast_Client {
 		return $this->request(
 			'POST',
 			'/v1/spaces/' . rawurlencode( $settings['space_id'] ) . '/versions/'
-				. rawurlencode( $version_id ) . '/uploads/resume'
+				. rawurlencode( $version_id ) . '/uploads/refresh'
 		);
 	}
 

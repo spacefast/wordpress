@@ -21,7 +21,7 @@ final class Spacefast_OAuth {
 		// publish:write includes both, including preview-session access.
 		return Spacefast_Settings::MODE_STATIC === $mode
 			? array( 'teams:read', 'spaces:read', 'spaces:write', 'publish:write', 'offline_access' )
-			: array( 'teams:read', 'spaces:read', 'spaces:write', 'builds:trigger', 'offline_access' );
+			: array( 'teams:read', 'spaces:read', 'spaces:write', 'publish:write', 'offline_access' );
 	}
 
 	public static function has_scope( string $scope ): bool {

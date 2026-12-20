@@ -108,6 +108,7 @@ final class Spacefast_Settings {
 		delete_option( Spacefast_OAuth::CREATION_OPTION );
 		delete_option( 'spacefast_wordpress_snapshot_required' );
 		delete_option( 'spacefast_wordpress_pending_approval' );
+		delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
 		Spacefast_Sync_State::reset();
 		Spacefast_Static_Publisher::reset();
 	}

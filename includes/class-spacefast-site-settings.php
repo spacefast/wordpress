@@ -49,17 +49,7 @@ final class Spacefast_Site_Settings {
 			$body['noindex'] = $snapshot['noindex'];
 		}
 
-		if ( Spacefast_Settings::MODE_HEADLESS === $mode && ! empty( $preferences['sync_source'] ) ) {
-			$config['dataSources'] = isset( $config['dataSources'] ) && is_array( $config['dataSources'] )
-				? $config['dataSources']
-				: array();
-			$config['dataSources']['wordpress'] = array(
-				'kind' => 'wordpress',
-				'url' => $snapshot['source_url'],
-			);
-			$config['defaultDataSource'] = 'wordpress';
-		}
-
+		unset( $mode );
 		$body['config'] = $config;
 		if ( isset( $space['settingsDigest'] ) && is_string( $space['settingsDigest'] ) ) {
 			$body['baseSettingsDigest'] = $space['settingsDigest'];
