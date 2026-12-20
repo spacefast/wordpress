@@ -234,6 +234,21 @@ final class Spacefast_Plugin {
 		return $approval;
 	}
 
+	/**
+	 * A non-secret identity for one approval request, so a stale Finish or
+	 * Cancel form cannot act on a newer request that replaced it.
+	 *
+	 * @param array<string,mixed> $approval Stored approval request.
+	 */
+	private static function approval_request_id( array $approval ): string {
+		return substr( hash( 'sha256', implode( '|', array( (string) ( $approval['action'] ?? '' ), (string) ( $approval['version_id'] ?? '' ), (string) ( $approval['idempotency_key'] ?? '' ) ) ) ), 0, 32 );
+	}
+
+	private static function approval_request_matches( array $approval ): bool {
+		$posted = isset( $_POST['approval_request'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['approval_request'] ) ) : '';
+		return '' !== $posted && hash_equals( self::approval_request_id( $approval ), $posted );
+	}
+
 	private static function finish_approval_action( ?Spacefast_Client $client = null ): array {
 		if ( ! self::can_promote() ) {
 			wp_die( esc_html__( 'You are not allowed to manage this version.', 'spacefast-wordpress' ), 403 );
@@ -242,6 +257,9 @@ final class Spacefast_Plugin {
 		$approval = self::pending_approval();
 		if ( null === $approval ) {
 			return array( 'ok' => false, 'message' => __( 'The approval request expired. Start the action again.', 'spacefast-wordpress' ) );
+		}
+		if ( ! self::approval_request_matches( $approval ) ) {
+			return array( 'ok' => false, 'code' => 'approval_changed', 'message' => __( 'A different approval request is open now. Reload this page and check it before choosing Finish.', 'spacefast-wordpress' ) );
 		}
 		$result = self::version_action( (string) $approval['action'], $client, $approval );
 		if ( 'approval_pending' !== ( $result['code'] ?? '' ) ) delete_option( self::APPROVAL_OPTION );
@@ -254,13 +272,22 @@ final class Spacefast_Plugin {
 		self::redirect();
 	}
 
-	public static function cancel_approval(): void {
+	private static function cancel_approval_action(): array {
 		if ( ! self::can_promote() ) {
 			wp_die( esc_html__( 'You are not allowed to manage this version.', 'spacefast-wordpress' ), 403 );
 		}
 		check_admin_referer( 'spacefast_wordpress_cancel_approval' );
+		$approval = self::pending_approval();
+		if ( null !== $approval && ! self::approval_request_matches( $approval ) ) {
+			return array( 'ok' => false, 'code' => 'approval_changed', 'message' => __( 'A different approval request is open now. Reload this page and check it before choosing Cancel.', 'spacefast-wordpress' ) );
+		}
 		delete_option( self::APPROVAL_OPTION );
-		self::notice( 'success', __( 'Approval request dismissed. Nothing changed.', 'spacefast-wordpress' ) );
+		return array( 'ok' => true, 'message' => __( 'Approval request dismissed. Nothing changed.', 'spacefast-wordpress' ) );
+	}
+
+	public static function cancel_approval(): void {
+		$result = self::cancel_approval_action();
+		self::notice( $result['ok'] ? 'success' : 'error', $result['message'] );
 		self::redirect();
 	}
 
@@ -1476,8 +1503,8 @@ final class Spacefast_Plugin {
 				<p><?php echo esc_html( sprintf( __( 'The request expires at %s.', 'spacefast-wordpress' ), wp_date( get_option( 'time_format' ), (int) $approval['expires_at'] ) ) ); ?></p>
 				<p style="display:flex;gap:8px;flex-wrap:wrap">
 					<a class="button button-primary" href="<?php echo esc_url( $approval['url'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Approve in Spacefast', 'spacefast-wordpress' ); ?></a>
-					<?php self::version_form( 'finish_approval', (string) $approval['version_id'], __( 'Finish', 'spacefast-wordpress' ) ); ?>
-					<?php self::version_form( 'cancel_approval', (string) $approval['version_id'], __( 'Cancel', 'spacefast-wordpress' ) ); ?>
+					<?php self::version_form( 'finish_approval', (string) $approval['version_id'], __( 'Finish', 'spacefast-wordpress' ), self::approval_request_id( $approval ) ); ?>
+					<?php self::version_form( 'cancel_approval', (string) $approval['version_id'], __( 'Cancel', 'spacefast-wordpress' ), self::approval_request_id( $approval ) ); ?>
 				</p>
 			</div>
 			<?php
@@ -1577,12 +1604,15 @@ final class Spacefast_Plugin {
 		<?php
 	}
 
-	private static function version_form( string $action, string $version_id, string $label ): void {
+	private static function version_form( string $action, string $version_id, string $label, string $approval_request = '' ): void {
 		$action = 'spacefast_wordpress_' . $action;
 		?>
 		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 			<input type="hidden" name="action" value="<?php echo esc_attr( $action ); ?>">
 			<input type="hidden" name="version_id" value="<?php echo esc_attr( $version_id ); ?>">
+			<?php if ( '' !== $approval_request ) : ?>
+				<input type="hidden" name="approval_request" value="<?php echo esc_attr( $approval_request ); ?>">
+			<?php endif; ?>
 			<?php wp_nonce_field( $action ); ?>
 			<button type="submit" class="button"><?php echo esc_html( $label ); ?></button>
 		</form>
