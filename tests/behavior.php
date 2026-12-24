@@ -1937,6 +1937,14 @@ check(
 		&& 'secret-continuation' === ( $replay_promote[1]['headers']['X-Spacefast-Continuation-Token'] ?? '' ),
 	'a Finish retry replays a promotion that already went live and records the local state'
 );
+// Version A waits for approval while a later export stages version B.
+Spacefast_Sync_State::save( array_merge( $staged_state, array( 'staged_version_id' => 'ver_newer' ) ) );
+update_option( Spacefast_Plugin::APPROVAL_OPTION, $replay_approval );
+$_POST = array( '_wpnonce' => 'spacefast_wordpress_finish_approval', 'approval_request' => $approval_id->invoke( null, $replay_approval ) );
+$superseded = $finish->invoke( null, $replay_client );
+$superseded_state = Spacefast_Sync_State::get();
+check( $superseded['ok'] && 'ver_staged' === $superseded_state['last_version_id'] && null === Spacefast_Plugin::pending_approval(), 'an approved go live finishes after a newer version was staged' );
+check( 'ver_newer' === $superseded_state['staged_version_id'], 'finishing an older approval keeps the newer staged card' );
 update_option( Spacefast_Plugin::APPROVAL_OPTION, array_merge( $pending, array( 'expires_at' => time() - 1 ) ) );
 check( null === Spacefast_Plugin::pending_approval() && false === get_option( Spacefast_Plugin::APPROVAL_OPTION, false ), 'an expired approval is dropped' );
 $open_client = new Spacefast_Client(

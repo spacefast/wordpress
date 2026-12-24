@@ -134,7 +134,8 @@ final class Spacefast_Plugin {
 		$state = Spacefast_Sync_State::get();
 		if ( Spacefast_Settings::MODE_STATIC !== Spacefast_Settings::mode() || ! Spacefast_Settings::selected()
 			|| ! preg_match( '/^ver_[A-Za-z0-9_-]+$/', $version_id )
-			|| ( in_array( $action, array( 'go_live', 'discard', 'preview' ), true ) && $version_id !== $state['staged_version_id'] ) ) {
+			// A stored approval names its own version, which a newer staged one may have replaced.
+			|| ( null === $approval && in_array( $action, array( 'go_live', 'discard', 'preview' ), true ) && $version_id !== $state['staged_version_id'] ) ) {
 			return array( 'ok' => false, 'message' => __( 'This version is no longer available for this action. Reload the page.', 'spacefast-wordpress' ) );
 		}
 		if ( ! Spacefast_OAuth::has_scope( 'publish:write' ) ) {
