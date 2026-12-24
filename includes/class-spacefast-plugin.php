@@ -134,7 +134,11 @@ final class Spacefast_Plugin {
 		// Check the server, not the cached card: another publisher may have made it live.
 		$version = $client->get_static_version( $version_id );
 		if ( ! $version['ok'] ) return $version;
-		if ( 'ready' !== ( $version['data']['status'] ?? '' ) || ! empty( $version['data']['isCurrentProduction'] ) ) {
+		$ready = 'ready' === ( $version['data']['status'] ?? '' );
+		$already_live = ! empty( $version['data']['isCurrentProduction'] );
+		// A Finish retry may find the version already live when the previous
+		// promote succeeded after the client timed out. Replay with the stored key.
+		if ( ! $ready || ( $already_live && null === $approval ) ) {
 			return array( 'ok' => false, 'message' => __( 'Choose a ready version that is not currently live.', 'spacefast-wordpress' ) );
 		}
 		if ( 'preview' === $action ) return $client->preview_session( $version_id, '/' );

@@ -1860,6 +1860,43 @@ $last = end( $approval_requests );
 check( $finished['ok'] && 'ver_rollback' === Spacefast_Sync_State::get()['last_version_id'], 'finishing an approved rollback makes it live' );
 check( 'secret-continuation' === $last['X-Spacefast-Continuation-Token'] && $approval_requests[0]['Idempotency-Key'] === $last['Idempotency-Key'], 'the approved request is resent with its token and original idempotency key' );
 check( null === Spacefast_Plugin::pending_approval(), 'a finished approval is cleared' );
+Spacefast_Sync_State::save( $staged_state );
+$replay_approval = array(
+	'action' => 'go_live',
+	'version_id' => 'ver_staged',
+	'idempotency_key' => 'stored-finish-key',
+	'token' => 'secret-continuation',
+	'url' => 'https://my.spacefast.test/approvals/gdc_replay',
+	'expires_at' => time() + 300,
+);
+update_option( Spacefast_Plugin::APPROVAL_OPTION, $replay_approval );
+$replay_requests = array();
+$replay_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( &$replay_requests ): array {
+		$replay_requests[] = array( $url, $args );
+		if ( str_ends_with( $url, '/promote' ) ) {
+			return 'stored-finish-key' === ( $args['headers']['Idempotency-Key'] ?? '' )
+				? response( 200, array( 'id' => 'ver_staged', 'status' => 'ready', 'isCurrentProduction' => true ) )
+				: response( 409, array( 'code' => 'idempotency_conflict' ) );
+		}
+		return response( 200, array( 'id' => 'ver_staged', 'status' => 'ready', 'isCurrentProduction' => true ) );
+	}
+);
+$_POST = array( '_wpnonce' => 'spacefast_wordpress_finish_approval', 'approval_request' => $approval_id->invoke( null, $replay_approval ) );
+$replayed = $finish->invoke( null, $replay_client );
+$replay_state = Spacefast_Sync_State::get();
+$replay_promote = end( $replay_requests );
+check(
+	$replayed['ok']
+		&& 'ver_staged' === $replay_state['last_version_id']
+		&& '' === $replay_state['staged_version_id']
+		&& '' === $replay_state['staged_publish_mode']
+		&& null === Spacefast_Plugin::pending_approval()
+		&& str_ends_with( (string) ( $replay_promote[0] ?? '' ), '/ver_staged/promote' )
+		&& 'stored-finish-key' === ( $replay_promote[1]['headers']['Idempotency-Key'] ?? '' )
+		&& 'secret-continuation' === ( $replay_promote[1]['headers']['X-Spacefast-Continuation-Token'] ?? '' ),
+	'a Finish retry replays a promotion that already went live and records the local state'
+);
 update_option( Spacefast_Plugin::APPROVAL_OPTION, array_merge( $pending, array( 'expires_at' => time() - 1 ) ) );
 check( null === Spacefast_Plugin::pending_approval() && false === get_option( Spacefast_Plugin::APPROVAL_OPTION, false ), 'an expired approval is dropped' );
 $open_client = new Spacefast_Client(
