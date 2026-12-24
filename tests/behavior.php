@@ -2012,6 +2012,16 @@ foreach ( array( 'export' => 'snapshot', 'update' => 'additive' ) as $generate_t
 		$_POST = array();
 	}
 }
+// An additive version builds on live, so it would drop the staged edits.
+foreach ( array( true, false ) as $partial_review ) {
+	Spacefast_Static_Publisher::reset();
+	Spacefast_Sync_State::save( array_merge( Spacefast_Sync_State::defaults(), array( 'active_review' => $partial_review, 'staged_version_id' => 'ver_first', 'staged_publish_mode' => 'additive' ) ) );
+	$task_requests = array();
+	$partial_error = '';
+	try { ( new Spacefast_Simply_Static_Publish_Task() )->perform(); } catch ( RuntimeException $error ) { $partial_error = $error->getMessage(); }
+	check( str_contains( $partial_error, 'staged version is waiting' ) && array() === $task_requests, 'a partial export does not start over a staged version' );
+	check( 'ver_first' === Spacefast_Sync_State::get()['staged_version_id'] && 'blocked' === Spacefast_Sync_State::get()['last_status'], 'a blocked partial export keeps the staged card' );
+}
 // With automatic sync off the counters stand still, so only the deletion marker
 // shows that content was deleted after the staged snapshot was exported.
 Spacefast_Settings::merge( array( 'review_before_live' => true, 'automatic_sync' => false ) );

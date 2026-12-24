@@ -53,6 +53,8 @@ Enable **Review before going live** under **Settings → Spacefast → WordPress
 sync** to stage exports. The default is off: existing sites continue publishing
 directly to live. When enabled, manual, automatic, and partial exports all wait
 for approval. Partial exports remain additive and preserve omitted files.
+While a staged version waits, partial exports are blocked until you go live with
+it, discard it, or run a full export.
 
 After an export completes, the **Staged version** card shows added, changed, and
 removed file counts. **Open preview** opens that version in a new tab. **Copy

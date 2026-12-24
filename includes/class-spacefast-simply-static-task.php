@@ -23,6 +23,13 @@ final class Spacefast_Simply_Static_Publish_Task extends \Simply_Static\Task {
 					__( 'Content was deleted. Run a full Export and publish so the old files are removed from Spacefast.', 'spacefast-wordpress' )
 				);
 			}
+			// Additive versions build on the live version, so staged changes that are
+			// not live yet would be missing from this one.
+			if ( $partial_export && '' !== Spacefast_Sync_State::get()['staged_version_id'] ) {
+				throw new RuntimeException(
+					__( 'A staged version is waiting for review. Go live with it, discard it, or run a full Export before publishing a partial change.', 'spacefast-wordpress' )
+				);
+			}
 			$review = Spacefast_Sync_State::get()['active_review'] ?? Spacefast_Settings::get()['review_before_live'];
 			$result = Spacefast_Static_Publisher::step(
 				$options->get_archive_dir(),
