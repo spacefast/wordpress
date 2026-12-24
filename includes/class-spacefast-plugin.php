@@ -176,11 +176,12 @@ final class Spacefast_Plugin {
 			|| ! preg_match( '/^ver_[A-Za-z0-9_-]+$/', (string) ( $result['data']['id'] ?? '' ) ) ) ) {
 			return array( 'ok' => false, 'message' => __( 'Promotion is not confirmed yet. Reload Versions to check before retrying.', 'spacefast-wordpress' ) );
 		}
-		$updated = Spacefast_Sync_State::mutate(
+		Spacefast_Sync_State::mutate(
 			static function ( array $current ) use ( $action, $version_id, $result ): array {
 				if ( $current['staged_version_id'] === $version_id ) {
 					$current['staged_version_id'] = '';
 					$current['staged_publish_mode'] = '';
+					$current['staged_deletion'] = '';
 				}
 				if ( 'discard' !== $action ) {
 					$current['last_version_id'] = $result['data']['id'];
@@ -197,9 +198,8 @@ final class Spacefast_Plugin {
 		);
 		if ( 'discard' !== $action ) {
 			Spacefast_Settings::merge( array( 'verified_at' => time() ) );
-			if ( $version_id === $state['staged_version_id'] && 'snapshot' === $state['staged_publish_mode']
-				&& (int) $updated['desired'] <= (int) $state['delivered'] ) {
-				delete_option( 'spacefast_wordpress_snapshot_required' );
+			if ( $version_id === $state['staged_version_id'] && 'snapshot' === $state['staged_publish_mode'] ) {
+				self::release_deletion_guard( $state['staged_deletion'] );
 			}
 		}
 		return $result;
@@ -869,9 +869,16 @@ final class Spacefast_Plugin {
 
 	public static function deletion_changed(): void {
 		if ( Spacefast_Settings::MODE_STATIC === Spacefast_Settings::mode() ) {
-			update_option( 'spacefast_wordpress_snapshot_required', 1, false );
+			// A new value per deletion tells which exports started after it, even
+			// when automatic sync is off and the change counters stand still.
+			update_option( 'spacefast_wordpress_snapshot_required', wp_generate_uuid4(), false );
 		}
 		self::record_change( 'deleted' );
+	}
+
+	/** Partial exports stay blocked when content was deleted after the full export started. */
+	public static function release_deletion_guard( string $covered ): void {
+		if ( '' !== $covered ) Spacefast_Sync_State::compare_and_delete_option( 'spacefast_wordpress_snapshot_required', $covered );
 	}
 
 	public static function term_changed(): void {
@@ -1223,8 +1230,9 @@ final class Spacefast_Plugin {
 			return;
 		}
 		Spacefast_Static_Publisher::reset();
+		$deletion = (string) get_option( 'spacefast_wordpress_snapshot_required', '' );
 		Spacefast_Sync_State::mutate(
-			static function ( array $state ): array {
+			static function ( array $state ) use ( $deletion ): array {
 				$next = Spacefast_Sync_State::record_change(
 					$state,
 					'static_export',
@@ -1234,6 +1242,7 @@ final class Spacefast_Plugin {
 				$next['active_review'] = ! empty( Spacefast_Settings::get()['review_before_live'] );
 				$next['active_source'] = null !== $state['active_review'] ? $state['active_source'] : 'manual';
 				$next['active_generation'] = (int) $next['desired'];
+				$next['active_deletion'] = $deletion;
 				$next['last_attempt_at'] = time();
 				return $next;
 			}
@@ -1255,7 +1264,10 @@ final class Spacefast_Plugin {
 		$current = Spacefast_Sync_State::mutate(
 			static function ( array $state ) use ( $version_id, $status, $publish_mode ): array {
 				$state = Spacefast_Sync_State::acknowledge_static( $state, $version_id, $status );
-				if ( 'staged' === $status ) $state['staged_publish_mode'] = $publish_mode;
+				if ( 'staged' === $status ) {
+					$state['staged_publish_mode'] = $publish_mode;
+					$state['staged_deletion'] = $state['active_deletion'];
+				}
 				return $state;
 			}
 		);

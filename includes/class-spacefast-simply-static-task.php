@@ -47,7 +47,7 @@ final class Spacefast_Simply_Static_Publish_Task extends \Simply_Static\Task {
 
 			Spacefast_Plugin::static_publish_completed( $result['version_id'], $result['status'], $partial_export ? 'additive' : 'snapshot' );
 			if ( ! $partial_export && ( 'live' === $result['status'] || ( ! $review && 'unchanged' === $result['status'] ) ) ) {
-				delete_option( 'spacefast_wordpress_snapshot_required' );
+				Spacefast_Plugin::release_deletion_guard( Spacefast_Sync_State::get()['active_deletion'] );
 			}
 			$this->save_status_message(
 				'unchanged' === $result['status']

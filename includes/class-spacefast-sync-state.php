@@ -7,7 +7,7 @@ final class Spacefast_Sync_State {
 	const HOOK = 'spacefast_wordpress_deliver';
 
 	/**
-	 * @return array{desired:int,delivered:int,event_id:string,reasons:array<int,string>,attempts:int,next_at:int,last_status:string,last_message:string,last_build_id:string,last_version_id:string,staged_version_id:string,staged_publish_mode:string,active_review:?bool,active_source:string,pending_source:string,version_sources:array<string,string>,last_change_at:int,last_attempt_at:int,last_success_at:int,last_settings_sync_at:int,active_generation:int,settings_pending:bool}
+	 * @return array{desired:int,delivered:int,event_id:string,reasons:array<int,string>,attempts:int,next_at:int,last_status:string,last_message:string,last_build_id:string,last_version_id:string,staged_version_id:string,staged_publish_mode:string,staged_deletion:string,active_deletion:string,active_review:?bool,active_source:string,pending_source:string,version_sources:array<string,string>,last_change_at:int,last_attempt_at:int,last_success_at:int,last_settings_sync_at:int,active_generation:int,settings_pending:bool}
 	 */
 	public static function defaults(): array {
 		return array(
@@ -23,6 +23,8 @@ final class Spacefast_Sync_State {
 			'last_version_id' => '',
 			'staged_version_id' => '',
 			'staged_publish_mode' => '',
+			'staged_deletion' => '',
+			'active_deletion' => '',
 			'active_review' => null,
 			'active_source' => 'manual',
 			'pending_source' => 'manual',
@@ -37,7 +39,7 @@ final class Spacefast_Sync_State {
 	}
 
 	/**
-	 * @return array{desired:int,delivered:int,event_id:string,reasons:array<int,string>,attempts:int,next_at:int,last_status:string,last_message:string,last_build_id:string,last_version_id:string,staged_version_id:string,staged_publish_mode:string,active_review:?bool,active_source:string,pending_source:string,version_sources:array<string,string>,last_change_at:int,last_attempt_at:int,last_success_at:int,last_settings_sync_at:int,active_generation:int,settings_pending:bool}
+	 * @return array{desired:int,delivered:int,event_id:string,reasons:array<int,string>,attempts:int,next_at:int,last_status:string,last_message:string,last_build_id:string,last_version_id:string,staged_version_id:string,staged_publish_mode:string,staged_deletion:string,active_deletion:string,active_review:?bool,active_source:string,pending_source:string,version_sources:array<string,string>,last_change_at:int,last_attempt_at:int,last_success_at:int,last_settings_sync_at:int,active_generation:int,settings_pending:bool}
 	 */
 	public static function get(): array {
 		$value = get_option( self::OPTION, array() );

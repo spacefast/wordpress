@@ -173,7 +173,7 @@ function get_post_type_archive_link( string $post_type ) {
 	return $GLOBALS['spacefast_post_types'][ $post_type ]->archive_link ?? false;
 }
 function wp_generate_uuid4(): string {
-	return '00000000-0000-4000-8000-000000000001';
+	return $GLOBALS['spacefast_test_uuid'] ?? '00000000-0000-4000-8000-000000000001';
 }
 function wp_generate_password( int $length ): string {
 	return str_repeat( 'a', $length );
@@ -1971,9 +1971,9 @@ $GLOBALS['spacefast_remote_handler'] = static function ( string $url, array $arg
 foreach ( array( 'export' => 'snapshot', 'update' => 'additive' ) as $generate_type => $expected_mode ) {
 	$GLOBALS['spacefast_simply_options'] = array( 'generate_type' => $generate_type );
 	Spacefast_Static_Publisher::reset();
-	Spacefast_Sync_State::save( array_merge( Spacefast_Sync_State::defaults(), array( 'active_review' => true, 'active_source' => 'auto' ) ) );
+	Spacefast_Sync_State::save( array_merge( Spacefast_Sync_State::defaults(), array( 'active_review' => true, 'active_source' => 'auto', 'active_deletion' => 'export' === $generate_type ? 'deletion-one' : '' ) ) );
 	Spacefast_Settings::merge( array( 'review_before_live' => false ) );
-	if ( 'export' === $generate_type ) update_option( 'spacefast_wordpress_snapshot_required', true );
+	if ( 'export' === $generate_type ) update_option( 'spacefast_wordpress_snapshot_required', 'deletion-one' );
 	else delete_option( 'spacefast_wordpress_snapshot_required' );
 	$task_requests = array();
 	$task = new Spacefast_Simply_Static_Publish_Task();
@@ -1982,13 +1982,36 @@ foreach ( array( 'export' => 'snapshot', 'update' => 'additive' ) as $generate_t
 	check( null === $body['finalize']['channel'] && $expected_mode === $body['publishMode'], 'delivery carries the pinned review flag and mode for ' . $generate_type );
 	check( 'ver_task' === Spacefast_Sync_State::get()['staged_version_id'], 'the delivery task records the staged version' );
 	if ( 'export' === $generate_type ) {
-		check( true === get_option( 'spacefast_wordpress_snapshot_required' ), 'a staged snapshot preserves the deletion guard until it goes live' );
+		check( 'deletion-one' === get_option( 'spacefast_wordpress_snapshot_required' ), 'a staged snapshot preserves the deletion guard until it goes live' );
 		$_POST = array( 'version_id' => 'ver_task', '_wpnonce' => 'spacefast_wordpress_go_live' );
 		check( $action->invoke( null, 'go_live', $version_client )['ok'], 'a complete staged snapshot can be promoted' );
 		check( false === get_option( 'spacefast_wordpress_snapshot_required', false ), 'promoting the full snapshot releases the deletion guard' );
 		$_POST = array();
 	}
 }
+// With automatic sync off the counters stand still, so only the deletion marker
+// shows that content was deleted after the staged snapshot was exported.
+Spacefast_Settings::merge( array( 'review_before_live' => true, 'automatic_sync' => false ) );
+$GLOBALS['spacefast_simply_options'] = array( 'generate_type' => 'export' );
+foreach ( array( false, true ) as $deleted_after_staging ) {
+	Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
+	Spacefast_Plugin::deletion_changed();
+	Spacefast_Plugin::static_export_started();
+	check( false === $task->perform() && true === $task->perform(), 'a full export after a deletion is staged' );
+	$staged_counters = Spacefast_Sync_State::get();
+	if ( $deleted_after_staging ) {
+		$GLOBALS['spacefast_test_uuid'] = '00000000-0000-4000-8000-000000000002';
+		Spacefast_Plugin::deletion_changed();
+		unset( $GLOBALS['spacefast_test_uuid'] );
+	}
+	check( $staged_counters['desired'] === Spacefast_Sync_State::get()['desired'], 'a deletion with automatic sync off leaves the counters equal' );
+	$_POST = array( 'version_id' => 'ver_task', '_wpnonce' => 'spacefast_wordpress_go_live' );
+	check( $action->invoke( null, 'go_live', $version_client )['ok'], 'the staged snapshot goes live' );
+	check( $deleted_after_staging === (bool) get_option( 'spacefast_wordpress_snapshot_required', false ), $deleted_after_staging ? 'a deletion after staging keeps partial exports blocked' : 'a snapshot exported after the deletion releases the guard' );
+}
+$_POST = array();
+delete_option( 'spacefast_wordpress_snapshot_required' );
+Spacefast_Settings::merge( array( 'review_before_live' => false, 'automatic_sync' => true ) );
 $task_live = true;
 $task_requests = array();
 $GLOBALS['spacefast_simply_options'] = array( 'generate_type' => 'export' );
