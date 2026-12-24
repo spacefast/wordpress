@@ -19,7 +19,7 @@ final class Spacefast_OAuth {
 	public static function scopes( string $mode ): array {
 		return Spacefast_Settings::MODE_STATIC === $mode
 			? array( 'teams:read', 'spaces:read', 'spaces:write', 'spaces:publish', 'offline_access' )
-			: array( 'teams:read', 'spaces:read', 'spaces:write', 'builds:trigger', 'offline_access' );
+			: array( 'teams:read', 'spaces:read', 'spaces:write', 'publish:write', 'offline_access' );
 	}
 
 	public static function has_scope( string $scope ): bool {

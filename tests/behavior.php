@@ -74,6 +74,13 @@ function get_option( string $name, $default = false ) {
 	return $GLOBALS['spacefast_options'][ $name ] ?? $default;
 }
 function update_option( string $name, $value ): bool {
+	if ( ! empty( $GLOBALS['spacefast_blocked_options'][ $name ] ) ) {
+		return false;
+	}
+	if ( ( $GLOBALS['spacefast_options'][ $name ] ?? null ) === $value ) {
+		return false;
+	}
+	$GLOBALS['spacefast_option_writes'][ $name ][] = strlen( serialize( $value ) );
 	$GLOBALS['spacefast_options'][ $name ] = $value;
 	return true;
 }
@@ -256,8 +263,8 @@ check(
 	'static OAuth asks for Team discovery, Space creation and discovery, publishing, and refresh access'
 );
 check(
-	array( 'teams:read', 'spaces:read', 'spaces:write', 'builds:trigger', 'offline_access' ) === Spacefast_OAuth::scopes( Spacefast_Settings::MODE_HEADLESS ),
-	'headless OAuth can sync the WordPress source before triggering builds'
+	array( 'teams:read', 'spaces:read', 'spaces:write', 'publish:write', 'offline_access' ) === Spacefast_OAuth::scopes( Spacefast_Settings::MODE_HEADLESS ),
+	'headless OAuth requests publish:write and Space management scopes'
 );
 Spacefast_Settings::merge( array( 'scope' => 'teams:read spaces:read spaces:publish offline_access' ) );
 check( ! Spacefast_OAuth::has_scope( 'spaces:write' ), 'upgraded static authorization does not imply Space management access' );
@@ -281,7 +288,7 @@ $oauth_transport = static function ( string $url, array $args ) use ( &$oauth_re
 				'access_token' => 'oauth_access',
 				'refresh_token' => 'oauth_refresh',
 				'expires_in' => 900,
-				'scope' => 'teams:read spaces:read spaces:write builds:trigger offline_access',
+				'scope' => 'teams:read spaces:read spaces:write publish:write offline_access',
 			)
 		);
 	}
@@ -427,7 +434,7 @@ $connection = array(
 	'access_token' => 'access_secret',
 	'refresh_token' => 'refresh_secret',
 	'expires_at' => time() + 3600,
-	'scope' => 'teams:read spaces:read spaces:write builds:trigger offline_access',
+	'scope' => 'teams:read spaces:read spaces:write publish:write offline_access',
 	'team_id' => 'team_demo',
 	'team_name' => 'Demo Team',
 	'team_slug' => 'demo-team',
@@ -448,7 +455,7 @@ check( 'spc_demo' === Spacefast_Settings::get()['space_id'], 'reauthorization do
 Spacefast_Settings::merge(
 	array_merge(
 		$connection,
-		array( 'scope' => 'teams:read spaces:read builds:trigger offline_access' )
+		array( 'scope' => 'teams:read spaces:read publish:write offline_access' )
 	)
 );
 Spacefast_Sync_State::save(
@@ -465,8 +472,11 @@ Spacefast_Sync_State::save(
 $connection_requests = array();
 $GLOBALS['spacefast_remote_handler'] = static function ( string $url, array $args ) use ( &$connection_requests ): array {
 	$connection_requests[] = array( $url, $args );
-	if ( 'POST' === $args['method'] && str_ends_with( $url, '/builds/wordpress' ) ) {
+	if ( 'POST' === $args['method'] && str_ends_with( $url, '/builds' ) ) {
 		return response( 201, array( 'build' => array( 'id' => 'bld_new_space', 'status' => 'queued' ) ) );
+	}
+	if ( 'GET' === $args['method'] && str_ends_with( $url, '/source/connection' ) ) {
+		return response( 200, array( 'id' => 'rpc_new_space', 'providerAccessStatus' => 'active' ) );
 	}
 	return response( 200, array( 'ready' => true ) );
 };
@@ -644,13 +654,75 @@ $mapping = Spacefast_Site_Settings::patch(
 );
 check( true === $mapping['config']['cleanUrls'], 'settings sync preserves unrelated Space config' );
 check( isset( $mapping['config']['dataSources']['catalog'] ), 'settings sync preserves unrelated data sources' );
-check(
-	array( 'kind' => 'wordpress', 'url' => 'https://wp.example.test' ) === $mapping['config']['dataSources']['wordpress'],
-	'settings sync configures this WordPress site as a source'
-);
-check( 'wordpress' === $mapping['config']['defaultDataSource'], 'settings sync makes the connected WordPress source the build default' );
+check( ! isset( $mapping['config']['dataSources']['wordpress'] ), 'settings sync does not write retired WordPress data sources' );
+check( ! isset( $mapping['config']['defaultDataSource'] ), 'settings sync does not write retired defaultDataSource' );
 check( true === $mapping['noindex'], 'settings sync mirrors WordPress search visibility' );
 check( str_repeat( 'a', 64 ) === $mapping['baseSettingsDigest'], 'settings sync uses the current compare-and-swap base' );
+
+$settings_sync_requests = array();
+$GLOBALS['spacefast_remote_handler'] = static function ( string $url, array $args ) use ( &$settings_sync_requests ): array {
+	$settings_sync_requests[] = array( $url, $args );
+	if ( 'GET' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo' ) ) {
+		return response( 200, array( 'id' => 'spc_demo', 'title' => 'Old', 'config' => array(), 'settingsDigest' => str_repeat( 'b', 64 ) ) );
+	}
+	if ( 'PATCH' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo' ) ) {
+		return response( 200, array( 'id' => 'spc_demo', 'title' => 'Demo Blog', 'liveUrl' => 'https://demo.spacefast.site' ) );
+	}
+	if ( 'PUT' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo/variables/WORDPRESS_URL' ) ) {
+		return response( 200, array( 'name' => 'WORDPRESS_URL', 'value' => 'https://wp.example.test', 'secret' => false ) );
+	}
+	return response( 404, array( 'code' => 'not_found' ) );
+};
+$sync_space_settings = new ReflectionMethod( Spacefast_Plugin::class, 'sync_space_settings' );
+$sync_settings_result = $sync_space_settings->invoke( null );
+check( true === $sync_settings_result['ok'], 'headless settings sync succeeds without writing retired dataSources' );
+check(
+	3 === count( $settings_sync_requests )
+		&& 'PUT' === $settings_sync_requests[2][1]['method']
+		&& str_ends_with( $settings_sync_requests[2][0], '/spaces/spc_demo/variables/WORDPRESS_URL' ),
+	'headless settings sync writes WORDPRESS_URL as a Space variable'
+);
+$wp_url_var = json_decode( $settings_sync_requests[2][1]['body'], true );
+check(
+	array( 'value' => 'https://wp.example.test', 'secret' => false ) === $wp_url_var,
+	'WORDPRESS_URL variable is synced as a non-secret Space variable'
+);
+Spacefast_Sync_State::save(
+	array_merge(
+		Spacefast_Sync_State::defaults(),
+		array(
+			'desired' => 2,
+			'delivered' => 2,
+			'settings_pending' => true,
+			'last_status' => 'building',
+			'last_build_id' => 'bld_inflight',
+		)
+	)
+);
+$GLOBALS['spacefast_scheduled'] = array();
+$GLOBALS['spacefast_remote_handler'] = static function ( string $url, array $args ): array {
+	if ( 'GET' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo' ) ) {
+		return response( 200, array( 'id' => 'spc_demo', 'title' => 'Old', 'config' => array(), 'settingsDigest' => str_repeat( 'c', 64 ) ) );
+	}
+	if ( 'PATCH' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo' ) ) {
+		return response( 200, array( 'id' => 'spc_demo', 'title' => 'Demo Blog', 'liveUrl' => 'https://demo.spacefast.site' ) );
+	}
+	if ( 'PUT' === $args['method'] && str_ends_with( $url, '/spaces/spc_demo/variables/WORDPRESS_URL' ) ) {
+		return response( 503, array( 'code' => 'service_unavailable', 'detail' => 'Temporary variable outage.' ) );
+	}
+	return response( 404, array( 'code' => 'not_found' ) );
+};
+Spacefast_Plugin::deliver();
+$inflight_state = Spacefast_Sync_State::get();
+check(
+	'building' === $inflight_state['last_status'] && 'bld_inflight' === $inflight_state['last_build_id'],
+	'a settings-sync failure during an active headless build preserves build tracking'
+);
+check(
+	false !== wp_next_scheduled( Spacefast_Sync_State::HOOK ),
+	'a settings-sync failure during an active headless build stays scheduled for polling and retry'
+);
+$GLOBALS['spacefast_remote_handler'] = null;
 
 Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
 check(
@@ -776,13 +848,17 @@ $requests = array();
 $transport = static function ( string $url, array $args ) use ( &$requests ) {
 	$requests[] = array( $url, $args );
 	if ( 'GET' === $args['method'] ) {
-		return response( 200, array( 'ready' => true ) );
+		return response( 200, array( 'id' => 'rpc_demo', 'providerAccessStatus' => 'active' ) );
 	}
 	return response( 201, array( 'build' => array( 'id' => 'bld_demo' ) ) );
 };
 $result = ( new Spacefast_Client( $transport ) )->trigger_build( 'wp-event-123' );
 check( true === $result['ok'], 'healthy connection triggers a build' );
-check( 2 === count( $requests ), 'verifies the source before the build' );
+check( 2 === count( $requests ), 'verifies the repository connection before the build' );
+check(
+	str_ends_with( $requests[0][0], '/source/connection' ),
+	'checks the Space source connection before triggering a build'
+);
 $build_request = $requests[1][1];
 check(
 	'wp-event-123' === $build_request['headers']['Idempotency-Key'],
@@ -790,38 +866,51 @@ check(
 );
 $build_body = json_decode( $build_request['body'], true );
 check(
-	'https://wp.example.test' === $build_body['sourceUrl'],
-	'sends only the configured WordPress source'
+	array( 'kind' => 'repository', 'repositoryConnectionId' => 'rpc_demo' ) === ( $build_body['input'] ?? null ),
+	'triggers a repository build using the Space source connection'
 );
 check(
-	str_ends_with( $requests[1][0], '/builds/wordpress' ),
-	'uses the constrained server-side trigger'
+	array( 'channel' => 'live' ) === ( $build_body['target'] ?? null ),
+	'promotes headless repository builds to the live channel'
+);
+check(
+	str_ends_with( $requests[1][0], '/builds' ),
+	'uses the current Spacefast build endpoint'
 );
 check(
 	'Bearer access_secret' === $build_request['headers']['Authorization'],
 	'authenticates with the current OAuth access token'
 );
 
-$mismatch = new Spacefast_Client(
+$missing_repo = new Spacefast_Client(
 	static fn(): array => array(
-		'response' => array( 'code' => 422 ),
+		'response' => array( 'code' => 404 ),
 		'body' => json_encode(
 			array(
-				'type' => 'https://spacefast.com/docs/errors/wordpress_source_mismatch',
-				'title' => 'WordPress source mismatch',
-				'status' => 422,
-				'detail' => 'mismatch',
-				'code' => 'wordpress_source_mismatch',
+				'type' => 'https://spacefast.com/docs/errors/not_found',
+				'title' => 'Not found',
+				'status' => 404,
+				'detail' => 'Repository connection not found.',
+				'code' => 'not_found',
 			)
 		),
 	)
 );
-$mismatch_result = $mismatch->health();
+$missing_repo_result = $missing_repo->health();
 check(
-	'wordpress_source_mismatch' === $mismatch_result['code'],
-	'blocks a different WordPress origin'
+	false === $missing_repo_result['ok'] && str_contains( $missing_repo_result['message'], 'Connect a Git repository' ),
+	'reports a clear message when no repository is connected'
 );
-check( false === $mismatch_result['retryable'], 'does not hot-loop configuration errors' );
+check( false === $missing_repo_result['retryable'], 'does not hot-loop missing repository configuration errors' );
+
+$revoked_repo = new Spacefast_Client(
+	static fn(): array => response( 200, array( 'id' => 'rpc_demo', 'providerAccessStatus' => 'revoked' ) )
+);
+$revoked_repo_result = $revoked_repo->health();
+check(
+	'repository_access_revoked' === $revoked_repo_result['code'] && false === $revoked_repo_result['retryable'],
+	'blocks builds when repository provider access is revoked'
+);
 
 $network = new Spacefast_Client( static fn(): Spacefast_Test_Wp_Error => new Spacefast_Test_Wp_Error() );
 $network_result = $network->health();
@@ -832,7 +921,7 @@ $invalid_receipt = new Spacefast_Client(
 	static function ( string $url ) use ( &$invalid_receipt_requests ): array {
 		++$invalid_receipt_requests;
 		return 1 === $invalid_receipt_requests
-			? response( 200, array( 'ready' => true ) )
+			? response( 200, array( 'id' => 'rpc_demo', 'providerAccessStatus' => 'active' ) )
 			: response( 204 );
 	}
 );
@@ -890,27 +979,30 @@ file_put_contents( $archive . '/index.html', '<h1>Spacefast</h1>' );
 file_put_contents( $archive . '/assets/app.js', 'console.log("spacefast")' );
 $manifest = Spacefast_Static_Publisher::manifest( $archive );
 check(
-	array( 'assets/app.js', 'index.html', 'sf.jsonc' ) === array_column( $manifest, 'path' ),
-	'builds a sorted snapshot manifest from generated files'
+	array( 'assets/app.js', 'index.html' ) === array_column( $manifest, 'path' ),
+	'builds a sorted snapshot manifest without injecting sf.jsonc'
+);
+check(
+	! file_exists( $archive . '/sf.jsonc' ),
+	'does not write a synthetic sf.jsonc that would override Space access'
 );
 check(
 	hash_file( 'sha256', $archive . '/index.html' ) === $manifest[1]['sha256'],
 	'hashes the generated bytes instead of trusting exporter metadata'
 );
 check( 'text/javascript' === $manifest[0]['contentType'], 'declares generated asset media types in the publish manifest' );
-check( 'application/json' === $manifest[2]['contentType'], 'declares the generated Spacefast config as JSON' );
-check(
-	'public' === ( json_decode( file_get_contents( $archive . '/sf.jsonc' ), true )['access'] ?? '' ),
-	'makes a static WordPress export publicly readable by default'
-);
 $custom_archive = sys_get_temp_dir() . '/spacefast-wordpress-custom-config-' . uniqid();
 mkdir( $custom_archive );
 file_put_contents( $custom_archive . '/index.html', '<h1>Custom</h1>' );
 file_put_contents( $custom_archive . '/sf.jsonc', '{"access":{"public":["/docs/**"]}}' );
-Spacefast_Static_Publisher::manifest( $custom_archive );
+$custom_manifest = Spacefast_Static_Publisher::manifest( $custom_archive );
 check(
 	'{"access":{"public":["/docs/**"]}}' === file_get_contents( $custom_archive . '/sf.jsonc' ),
 	'preserves an explicit Spacefast access configuration'
+);
+check(
+	'application/json' === $custom_manifest[1]['contentType'],
+	'declares an explicit Spacefast config as JSON'
 );
 check( 'image/png' === Spacefast_Client::content_type_for_file( '/tmp/preview.png' ), 'sends binary uploads with their media type' );
 check(
@@ -922,6 +1014,18 @@ $static_requests = array();
 $static_client = new Spacefast_Client(
 	static function ( string $url, array $args ) use ( &$static_requests ): array {
 		$static_requests[] = array( $url, $args );
+		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
+			return response(
+				200,
+				array(
+					'general' => array(
+						'level' => 'private',
+						'public' => array( 'on' => false, 'id' => null ),
+						'publicRules' => array(),
+					),
+				)
+			);
+		}
 		if ( 'GET' === $args['method'] ) {
 			return response(
 				200,
@@ -932,9 +1036,9 @@ $static_client = new Spacefast_Client(
 				)
 			);
 		}
-		if ( str_contains( $url, '/uploads/resume' ) ) {
+		if ( str_contains( $url, '/uploads/refresh' ) ) {
 			// The completion check after the last page finds nothing missing.
-			if ( count( array_filter( $static_requests, static fn ( array $request ): bool => str_contains( $request[0], '/uploads/resume' ) ) ) > 1 ) {
+			if ( count( array_filter( $static_requests, static fn ( array $request ): bool => str_contains( $request[0], '/uploads/refresh' ) ) ) > 1 ) {
 				return response( 200, array( 'upload' => null ) );
 			}
 			return response(
@@ -969,7 +1073,7 @@ $static_client = new Spacefast_Client(
 				'summary' => array( 'upload' => 2, 'reused' => 1, 'ignored' => 0 ),
 				'targets' => array(
 					array(
-						'path' => 'sf.jsonc',
+						'path' => 'index.html',
 							'method' => 'PUT',
 							'url' => 'https://uploads.example.test/file',
 							'headers' => array( 'X-Upload' => 'signed' ),
@@ -998,7 +1102,7 @@ $publish_done = Spacefast_Static_Publisher::step( $archive, $static_client );
 check( true === $publish_done['done'], 'finishes only after the version is ready' );
 check( 'ver_static' === $publish_done['version_id'], 'retains the Spacefast version receipt' );
 check( 'live' === $publish_done['status'], 'distinguishes live activation from upload acceptance' );
-$create_body = json_decode( $static_requests[0][1]['body'], true );
+$create_body = json_decode( $static_requests[1][1]['body'], true );
 check( 'snapshot' === $create_body['publishMode'], 'publishes the export as an exact snapshot' );
 check( array( 'channel' => 'live' ) === $create_body['finalize'], 'requests live auto-finalize up front' );
 check(
@@ -1006,17 +1110,269 @@ check(
 	'attributes the published version to its public WordPress site'
 );
 check(
-	str_ends_with( $static_requests[1][3], '/sf.jsonc' ),
+	str_ends_with( $static_requests[2][3], '/index.html' ),
 	'uploads only the file named by the opaque server target'
 );
 check(
-	'public' === ( json_decode( file_get_contents( $static_requests[1][3] ), true )['access'] ?? '' ),
-	'uploads the generated public-access declaration with the export'
-);
-check(
-	str_ends_with( $static_requests[3][3], '/assets/app.js' ),
+	str_ends_with( $static_requests[4][3], '/assets/app.js' ),
 	'uploads the next opaque target after resuming'
 );
+check(
+	! file_exists( $archive . '/sf.jsonc' ),
+	'a private Space does not receive a synthetic sf.jsonc during snapshot publish'
+);
+
+$config_public_archive = sys_get_temp_dir() . '/spacefast-wordpress-config-public-' . uniqid();
+mkdir( $config_public_archive );
+file_put_contents( $config_public_archive . '/index.html', '<h1>Legacy Public</h1>' );
+$config_public_manifest_paths = array();
+$config_public_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( &$config_public_manifest_paths ): array {
+		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
+			return response(
+				200,
+				array(
+					'general' => array(
+						'level' => 'private',
+						'public' => array( 'on' => false, 'id' => null ),
+						'publicRules' => array(
+							array(
+								'id' => 'grt_cfg',
+								'paths' => array( '/' ),
+								'exclude' => array(),
+								'role' => 'viewer',
+								'source' => array( 'kind' => 'config', 'editable' => false, 'label' => 'sf.jsonc' ),
+							),
+						),
+					),
+				)
+			);
+		}
+		if ( 'POST' === $args['method'] && str_ends_with( $url, '/versions' ) ) {
+			$decoded = json_decode( (string) $args['body'], true );
+			$config_public_manifest_paths = array_column( $decoded['files'] ?? array(), 'path' );
+			return response( 201, array( 'versionId' => 'ver_cfg_public', 'upload' => null ) );
+		}
+		return response( 200, array( 'id' => 'ver_cfg_public', 'status' => 'ready', 'isCurrentProduction' => true ) );
+	}
+);
+Spacefast_Static_Publisher::reset();
+Spacefast_Static_Publisher::step( $config_public_archive, $config_public_client );
+check(
+	in_array( 'sf.jsonc', $config_public_manifest_paths, true )
+		&& 'public' === ( json_decode( (string) file_get_contents( $config_public_archive . '/sf.jsonc' ), true )['access'] ?? '' ),
+	'a previously public Space relying on a config grant stays public after an upgraded snapshot publish'
+);
+Spacefast_Static_Publisher::reset();
+unlink( $config_public_archive . '/index.html' );
+unlink( $config_public_archive . '/sf.jsonc' );
+rmdir( $config_public_archive );
+
+$share_failed_creates = 0;
+$share_attempts = 0;
+$share_failed_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( &$share_failed_creates, &$share_attempts ): array {
+		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
+			$share_attempts++;
+			if ( 1 === $share_attempts ) {
+				return raw_response( 503, array( 'code' => 'service_unavailable', 'detail' => 'Share service unavailable.' ) );
+			}
+			return response(
+				200,
+				array(
+					'general' => array(
+						'level' => 'private',
+						'public' => array( 'on' => false, 'id' => null ),
+						'publicRules' => array(),
+					),
+				)
+			);
+		}
+		if ( 'POST' === $args['method'] && str_ends_with( $url, '/versions' ) ) {
+			$share_failed_creates++;
+		}
+		return response( 201, array( 'versionId' => 'ver_after_share_retry', 'upload' => null ) );
+	}
+);
+$share_retry_step = Spacefast_Static_Publisher::step( $archive, $share_failed_client );
+check(
+	false === $share_retry_step['done'] && 0 === $share_failed_creates && 'preflight' === ( get_option( Spacefast_Static_Publisher::OPTION )['phase'] ?? '' ),
+	'a transient 503 share lookup retries in place without creating a version'
+);
+$preflight_state = get_option( Spacefast_Static_Publisher::OPTION );
+$preflight_state['retry_at'] = time() - 1;
+update_option( Spacefast_Static_Publisher::OPTION, $preflight_state, false );
+$share_recovered_step = Spacefast_Static_Publisher::step( $archive, $share_failed_client );
+check(
+	1 === $share_failed_creates && 'ver_after_share_retry' === $share_recovered_step['version_id'],
+	'publishing proceeds once the transient share lookup recovers'
+);
+Spacefast_Static_Publisher::reset();
+
+$publish_only_creates = 0;
+$publish_only_paths = array();
+$publish_only_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( &$publish_only_creates, &$publish_only_paths ): array {
+		if ( 'GET' === $args['method'] && str_ends_with( $url, '/share' ) ) {
+			return raw_response( 403, array( 'code' => 'space_management_required', 'detail' => 'Access management required.' ) );
+		}
+		if ( 'POST' === $args['method'] && str_ends_with( $url, '/versions' ) ) {
+			$publish_only_creates++;
+			$decoded = json_decode( (string) $args['body'], true );
+			$publish_only_paths = array_column( $decoded['files'] ?? array(), 'path' );
+			return response( 201, array( 'versionId' => 'ver_publish_only', 'upload' => null ) );
+		}
+		return response( 200, array( 'id' => 'ver_publish_only', 'status' => 'ready', 'isCurrentProduction' => true ) );
+	}
+);
+delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
+Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
+Spacefast_Static_Publisher::step( $archive, $publish_only_client );
+check(
+	1 === $publish_only_creates && ! in_array( 'sf.jsonc', $publish_only_paths, true ) && ! file_exists( $archive . '/sf.jsonc' ),
+	'a fresh publish-only install (403 on /share, no prior publish) publishes without injecting sf.jsonc'
+);
+Spacefast_Static_Publisher::reset();
+Spacefast_Sync_State::save(
+	array_merge(
+		Spacefast_Sync_State::defaults(),
+		array( 'last_version_id' => 'ver_publish_only', 'last_success_at' => time() )
+	)
+);
+Spacefast_Static_Publisher::step( $archive, $publish_only_client );
+check(
+	2 === $publish_only_creates && ! in_array( 'sf.jsonc', $publish_only_paths, true ) && ! file_exists( $archive . '/sf.jsonc' ),
+	'a fresh publish-only install stays private on its second publish instead of being misclassified as a legacy upgrade'
+);
+Spacefast_Static_Publisher::reset();
+delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
+Spacefast_Sync_State::save(
+	array_merge(
+		Spacefast_Sync_State::defaults(),
+		array( 'last_version_id' => 'ver_legacy_058', 'last_success_at' => time() - 3600 )
+	)
+);
+$legacy_publish_only_archive = sys_get_temp_dir() . '/spacefast-wordpress-legacy-publish-only-' . uniqid();
+mkdir( $legacy_publish_only_archive );
+file_put_contents( $legacy_publish_only_archive . '/index.html', '<h1>Legacy Publish-Only</h1>' );
+Spacefast_Static_Publisher::step( $legacy_publish_only_archive, $publish_only_client );
+check(
+	in_array( 'sf.jsonc', $publish_only_paths, true ),
+	'an upgraded publish-only install (403 on /share, prior publish, no cached option) preserves sf.jsonc'
+);
+Spacefast_Static_Publisher::reset();
+Spacefast_Sync_State::save( Spacefast_Sync_State::defaults() );
+unlink( $legacy_publish_only_archive . '/index.html' );
+unlink( $legacy_publish_only_archive . '/sf.jsonc' );
+rmdir( $legacy_publish_only_archive );
+update_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION, 1, false );
+$publish_only_fallback_archive = sys_get_temp_dir() . '/spacefast-wordpress-publish-only-fallback-' . uniqid();
+mkdir( $publish_only_fallback_archive );
+file_put_contents( $publish_only_fallback_archive . '/index.html', '<h1>Fallback Public</h1>' );
+Spacefast_Static_Publisher::step( $publish_only_fallback_archive, $publish_only_client );
+check(
+	in_array( 'sf.jsonc', $publish_only_paths, true ),
+	'a publish-only account preserves sf.jsonc when the Space was previously observed relying on a config public grant'
+);
+Spacefast_Static_Publisher::reset();
+delete_option( Spacefast_Static_Publisher::CONFIG_PUBLIC_OPTION );
+unlink( $publish_only_fallback_archive . '/index.html' );
+unlink( $publish_only_fallback_archive . '/sf.jsonc' );
+rmdir( $publish_only_fallback_archive );
+
+$large_targets = array();
+for ( $i = 0; $i < 1000; $i++ ) {
+	$large_targets[] = array(
+		'path' => 'index.html',
+		'method' => 'PUT',
+		'url' => 'https://uploads.example.test/large-' . $i,
+		'headers' => array( 'X-Signed' => str_repeat( 's', 1024 ) ),
+	);
+}
+$large_upload = array( 'targets' => $large_targets, 'summary' => array( 'upload' => 1000 ) );
+$large_uploaded = array();
+$large_creates = 0;
+$large_client = new Spacefast_Client(
+	static function ( string $url, array $args ) use ( $large_upload, &$large_creates ): array {
+		if ( 'GET' === $args['method'] ) {
+			return response( 200, array( 'id' => 'ver_large', 'status' => 'ready', 'isCurrentProduction' => true ) );
+		}
+		if ( str_contains( $url, '/uploads/refresh' ) ) {
+			return response( 200, array( 'upload' => null ) );
+		}
+		$large_creates++;
+		return response( 201, array( 'versionId' => 'ver_large', 'upload' => $large_upload ) );
+	},
+	static function ( string $url ) use ( &$large_uploaded ): array {
+		$large_uploaded[] = $url;
+		return response( 204 );
+	}
+);
+$GLOBALS['spacefast_option_writes'] = array();
+$large_steps = 0;
+do {
+	$large_step = Spacefast_Static_Publisher::step( $archive, $large_client );
+	$large_steps++;
+	if ( 1 === $large_steps ) {
+		check( ! isset( get_option( Spacefast_Static_Publisher::OPTION )['upload'] ), 'large upload receipts are not embedded in progress checkpoints' );
+		check( Spacefast_Static_Publisher::UPLOAD_BATCH_MAX_FILES === $large_step['uploaded'], 'uploads a bounded batch of targets per background step' );
+	}
+} while ( 'uploading' === $large_step['status'] && $large_step['uploaded'] < 1000 && $large_steps < 100 );
+check( 1000 === $large_step['uploaded'] && 1000 === count( array_unique( $large_uploaded ) ), 'batched background steps upload every large-page target exactly once' );
+check( 40 === $large_steps, '1,000 targets complete in 40 batched steps rather than 1,000' );
+$checkpoint_sizes = $GLOBALS['spacefast_option_writes'][ Spacefast_Static_Publisher::OPTION ];
+check( count( $checkpoint_sizes ) <= 45, 'batched checkpointing keeps option-write count low for large exports' );
+check( max( $checkpoint_sizes ) < 2048 && array_sum( $checkpoint_sizes ) < 128 * 1024, 'batched checkpoint write volume stays tiny for a megabyte receipt' );
+check( 1 === count( $GLOBALS['spacefast_option_writes'][ Spacefast_Static_Publisher::UPLOAD_OPTION ] ), 'a large target page is written only once, not after every file' );
+Spacefast_Static_Publisher::step( $archive, $large_client );
+check( null === get_option( Spacefast_Static_Publisher::UPLOAD_OPTION, null ), 'signed upload instructions are removed before polling' );
+check( Spacefast_Static_Publisher::step( $archive, $large_client )['done'], 'a large export completes after compact checkpointing' );
+check( null === get_option( Spacefast_Static_Publisher::OPTION, null ), 'completion removes the progress checkpoint' );
+
+$legacy_state = array(
+	'archive_dir' => realpath( $archive ),
+	'publish_mode' => 'snapshot',
+	'version_id' => 'ver_large',
+	'upload' => $large_upload,
+	'phase' => 'uploading',
+	'next_target' => 970,
+	'uploaded' => 970,
+	'total' => 1000,
+);
+update_option( Spacefast_Static_Publisher::OPTION, $legacy_state );
+$legacy_step = Spacefast_Static_Publisher::step( $archive, $large_client );
+check( 995 === $legacy_step['uploaded'] && 1 === $large_creates, 'legacy inline state migrates without creating a new version or losing its cursor' );
+check( ! isset( get_option( Spacefast_Static_Publisher::OPTION )['upload'] ), 'migration removes the legacy inline receipt' );
+
+$GLOBALS['spacefast_blocked_options'][ Spacefast_Static_Publisher::OPTION ] = true;
+try {
+	Spacefast_Static_Publisher::step( $archive, $large_client );
+	check( false, 'blocked progress writes must stop publishing' );
+} catch ( RuntimeException $error ) {
+	check( str_contains( $error->getMessage(), 'blocked option updates' ), 'blocked writes report an actionable error instead of repeating an upload indefinitely' );
+}
+$GLOBALS['spacefast_blocked_options'] = array();
+Spacefast_Static_Publisher::reset();
+check( null === get_option( Spacefast_Static_Publisher::UPLOAD_OPTION, null ), 'reset removes the separate upload page' );
+$legacy_state['resume_pending'] = true;
+update_option( Spacefast_Static_Publisher::OPTION, $legacy_state );
+$uploads_before_migration = count( $large_uploaded );
+$migrated_pending = Spacefast_Static_Publisher::step( $archive, $large_client );
+check( $uploads_before_migration === count( $large_uploaded ) && 'finalizing' === $migrated_pending['status'], 'legacy migration preserves a pending refresh instead of sending expired targets' );
+Spacefast_Static_Publisher::reset();
+$GLOBALS['spacefast_blocked_options'][ Spacefast_Static_Publisher::UPLOAD_OPTION ] = true;
+$uploads_before_block = count( $large_uploaded );
+try {
+	Spacefast_Static_Publisher::step( $archive, $large_client );
+	check( false, 'blocked target-page writes must stop publishing' );
+} catch ( RuntimeException $error ) {
+	check( $uploads_before_block === count( $large_uploaded ), 'a target-page save failure stops before any file uploads' );
+	check( true === get_option( Spacefast_Static_Publisher::OPTION )['resume_pending'], 'an interrupted page replacement retains a durable refresh checkpoint' );
+}
+$GLOBALS['spacefast_blocked_options'] = array();
+Spacefast_Static_Publisher::step( $archive, $large_client );
+check( $uploads_before_block === count( $large_uploaded ), 'an interrupted page replacement refreshes instead of reusing stale targets' );
+Spacefast_Static_Publisher::reset();
 
 Spacefast_Sync_State::save(
 	array_merge( Spacefast_Sync_State::defaults(), array( 'desired' => 2, 'active_generation' => 1 ) )
@@ -1109,7 +1465,7 @@ $retry_client = new Spacefast_Client(
 		if ( 'GET' === $args['method'] ) {
 			return response( 200, array( 'id' => 'ver_retry', 'status' => 'ready', 'isCurrentProduction' => true ) );
 		}
-		if ( str_contains( $url, '/uploads/resume' ) ) {
+		if ( str_contains( $url, '/uploads/refresh' ) ) {
 			return response( 200, array( 'upload' => null ) );
 		}
 		return response(
@@ -1148,7 +1504,7 @@ $retry_creates = array_filter(
 );
 $retry_confirms = array_filter(
 	$retry_requests,
-	static fn ( array $request ): bool => str_contains( $request[0], '/versions/ver_retry/uploads/resume' )
+	static fn ( array $request ): bool => str_contains( $request[0], '/versions/ver_retry/uploads/refresh' )
 );
 $retry_finalizes = array_filter(
 	$retry_requests,
@@ -1170,7 +1526,7 @@ $expired_client = new Spacefast_Client(
 			'summary' => array( 'upload' => 1, 'reused' => 0, 'ignored' => 0 ),
 			'targets' => array( $retry_target ),
 		);
-		if ( str_contains( $url, '/uploads/resume' ) ) {
+		if ( str_contains( $url, '/uploads/refresh' ) ) {
 			$expired_resumes++;
 			if ( 1 === $expired_resumes ) return response( 503 );
 			return response( 200, array( 'upload' => 2 === $expired_resumes ? $upload : null ) );
@@ -1202,7 +1558,7 @@ $missing_client = new Spacefast_Client(
 			'summary' => array( 'upload' => 1, 'reused' => 0, 'ignored' => 0 ),
 			'targets' => array( $retry_target ),
 		);
-		if ( str_contains( $url, '/uploads/resume' ) ) {
+		if ( str_contains( $url, '/uploads/refresh' ) ) {
 			$missing_resumes++;
 			return response( 200, array( 'upload' => 1 === $missing_resumes ? $upload : null ) );
 		}
@@ -1227,7 +1583,7 @@ $stuck_client = new Spacefast_Client(
 			'summary' => array( 'upload' => 1, 'reused' => 0, 'ignored' => 0 ),
 			'targets' => array( $retry_target ),
 		);
-		if ( str_contains( $url, '/uploads/resume' ) ) {
+		if ( str_contains( $url, '/uploads/refresh' ) ) {
 			return response( 200, array( 'upload' => $upload ) );
 		}
 		return response( 201, array( 'versionId' => 'ver_stuck', 'upload' => $upload ) );
@@ -1274,7 +1630,6 @@ Spacefast_Settings::merge( $connection );
 unlink( $archive . '/assets/app.js' );
 rmdir( $archive . '/assets' );
 unlink( $archive . '/index.html' );
-unlink( $archive . '/sf.jsonc' );
 rmdir( $archive );
 unlink( $custom_archive . '/index.html' );
 unlink( $custom_archive . '/sf.jsonc' );
