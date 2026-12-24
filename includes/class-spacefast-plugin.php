@@ -145,6 +145,9 @@ final class Spacefast_Plugin {
 		if ( 'discard' === $action ) {
 			$result = $client->delete_version( $version_id );
 		} else {
+			// Only one approval request is stored. A new one would replace the token
+			// and key that can still finish the open one.
+			if ( null === $approval && null !== self::pending_approval() ) return self::approval_unfinished();
 			$idempotency_key = null === $approval ? wp_generate_uuid4() : (string) $approval['idempotency_key'];
 			$result = $client->promote_version( $version_id, $idempotency_key, null === $approval ? '' : (string) $approval['token'] );
 			if ( ! $result['ok'] && 'confirmation_required' === $result['code'] && null === $approval ) {
@@ -206,7 +209,8 @@ final class Spacefast_Plugin {
 			return array( 'ok' => false, 'code' => 'confirmation_required', 'message' => __( 'Spacefast asked for an approval it did not describe. Try again from Spacefast.', 'spacefast-wordpress' ) );
 		}
 		$expires_at = strtotime( (string) ( $details['expiresAt'] ?? '' ) );
-		update_option(
+		// add_option() refuses an existing row, so a concurrent request cannot replace it.
+		$stored = add_option(
 			self::APPROVAL_OPTION,
 			array(
 				'action' => $action,
@@ -216,8 +220,10 @@ final class Spacefast_Plugin {
 				'url' => $url,
 				'expires_at' => false === $expires_at ? time() + 10 * MINUTE_IN_SECONDS : $expires_at,
 			),
+			'',
 			false
 		);
+		if ( ! $stored ) return self::approval_unfinished();
 		return array(
 			'ok' => false,
 			'code' => 'approval_required',
@@ -225,6 +231,11 @@ final class Spacefast_Plugin {
 				? __( 'Spacefast needs a person to approve this rollback. Approve it in Spacefast, then choose Finish.', 'spacefast-wordpress' )
 				: __( 'Spacefast needs a person to approve going live. Approve it in Spacefast, then choose Finish.', 'spacefast-wordpress' ),
 		);
+	}
+
+	/** @return array<string,mixed> */
+	private static function approval_unfinished(): array {
+		return array( 'ok' => false, 'code' => 'approval_unfinished', 'message' => __( 'Another approval request is still open. Finish or cancel it before starting a new one.', 'spacefast-wordpress' ) );
 	}
 
 	/** @return array<string,mixed>|null */

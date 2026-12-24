@@ -1828,6 +1828,24 @@ $approval_id = new ReflectionMethod( Spacefast_Plugin::class, 'approval_request_
 $cancel = new ReflectionMethod( Spacefast_Plugin::class, 'cancel_approval_action' );
 $request_a = $approval_id->invoke( null, $pending );
 check( ! str_contains( $request_a, 'secret-continuation' ) && $request_a !== $approval_id->invoke( null, array_merge( $pending, array( 'version_id' => 'ver_other' ) ) ), 'the approval request identity is non-secret and names one request' );
+// A second action must not replace the only token and key that can finish the first.
+$requests_before = count( $approval_requests );
+$_POST = array( 'version_id' => 'ver_other', '_wpnonce' => 'spacefast_wordpress_rollback' );
+$second = $action->invoke( null, 'rollback', $approval_client );
+check( ! $second['ok'] && 'approval_unfinished' === $second['code'] && $requests_before === count( $approval_requests ) && $pending === Spacefast_Plugin::pending_approval(), 'a new action does not start while an approval request is unfinished' );
+delete_option( Spacefast_Plugin::APPROVAL_OPTION );
+$racing_client = new Spacefast_Client(
+	static function ( string $url ) use ( $pending ): array {
+		if ( ! str_ends_with( $url, '/promote' ) ) return response( 200, array( 'id' => 'ver_other', 'status' => 'ready', 'isCurrentProduction' => false ) );
+		update_option( Spacefast_Plugin::APPROVAL_OPTION, $pending );
+		return array( 'response' => array( 'code' => 409 ), 'body' => json_encode( array(
+			'code' => 'confirmation_required',
+			'details' => array( 'url' => 'https://my.spacefast.test/approvals/gdc_two', 'continuationToken' => 'second-continuation', 'expiresAt' => gmdate( 'c', time() + 300 ) ),
+		) ) );
+	}
+);
+$raced_second = $action->invoke( null, 'rollback', $racing_client );
+check( ! $raced_second['ok'] && 'approval_unfinished' === $raced_second['code'] && $pending === Spacefast_Plugin::pending_approval(), 'an approval stored during another promotion request is not replaced' );
 $_POST = array( '_wpnonce' => 'spacefast_wordpress_finish_approval' );
 $unbound = $finish->invoke( null, $approval_client );
 check( ! $unbound['ok'] && 'approval_changed' === $unbound['code'] && null !== Spacefast_Plugin::pending_approval(), 'Finish without a request identity does nothing' );
