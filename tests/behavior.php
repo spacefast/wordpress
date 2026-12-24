@@ -124,6 +124,9 @@ function update_option( string $name, $value ): bool {
 	return true;
 }
 function add_option( string $name, $value ): bool {
+	if ( ! empty( $GLOBALS['spacefast_blocked_options'][ $name ] ) ) {
+		return false;
+	}
 	if ( array_key_exists( $name, $GLOBALS['spacefast_options'] ) ) {
 		return false;
 	}
@@ -1834,6 +1837,11 @@ $_POST = array( 'version_id' => 'ver_other', '_wpnonce' => 'spacefast_wordpress_
 $second = $action->invoke( null, 'rollback', $approval_client );
 check( ! $second['ok'] && 'approval_unfinished' === $second['code'] && $requests_before === count( $approval_requests ) && $pending === Spacefast_Plugin::pending_approval(), 'a new action does not start while an approval request is unfinished' );
 delete_option( Spacefast_Plugin::APPROVAL_OPTION );
+// A failed write leaves no token to finish with, so the notice must not offer Finish.
+$GLOBALS['spacefast_blocked_options'][ Spacefast_Plugin::APPROVAL_OPTION ] = true;
+$unsaved = $action->invoke( null, 'rollback', $approval_client );
+unset( $GLOBALS['spacefast_blocked_options'][ Spacefast_Plugin::APPROVAL_OPTION ] );
+check( ! $unsaved['ok'] && 'approval_store_failed' === $unsaved['code'] && null === Spacefast_Plugin::pending_approval(), 'an approval that could not be saved is reported as a storage failure' );
 $racing_client = new Spacefast_Client(
 	static function ( string $url ) use ( $pending ): array {
 		if ( ! str_ends_with( $url, '/promote' ) ) return response( 200, array( 'id' => 'ver_other', 'status' => 'ready', 'isCurrentProduction' => false ) );

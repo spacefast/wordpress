@@ -234,7 +234,11 @@ final class Spacefast_Plugin {
 			'',
 			false
 		);
-		if ( ! $stored ) return self::approval_unfinished();
+		if ( ! $stored ) {
+			if ( null !== self::pending_approval() ) return self::approval_unfinished();
+			// The write itself failed, so there is no token left to finish with.
+			return array( 'ok' => false, 'code' => 'approval_store_failed', 'message' => __( 'WordPress could not save the approval request, so it cannot be finished here. The live site did not change. Ask your hosting support to check for blocked option updates, then start again once the request expires in Spacefast.', 'spacefast-wordpress' ) );
+		}
 		return array(
 			'ok' => false,
 			'code' => 'approval_required',
