@@ -1860,6 +1860,28 @@ $last = end( $approval_requests );
 check( $finished['ok'] && 'ver_rollback' === Spacefast_Sync_State::get()['last_version_id'], 'finishing an approved rollback makes it live' );
 check( 'secret-continuation' === $last['X-Spacefast-Continuation-Token'] && $approval_requests[0]['Idempotency-Key'] === $last['Idempotency-Key'], 'the approved request is resent with its token and original idempotency key' );
 check( null === Spacefast_Plugin::pending_approval(), 'a finished approval is cleared' );
+// Another request can store a newer approval after Finish or Cancel checked the old one.
+$newer_approval = array_merge( $pending, array( 'version_id' => 'ver_newer', 'idempotency_key' => 'newer-key', 'token' => 'newer-continuation' ) );
+foreach ( array( 200, 404 ) as $raced_status ) {
+	update_option( Spacefast_Plugin::APPROVAL_OPTION, $pending );
+	$raced_client = new Spacefast_Client(
+		static function ( string $url ) use ( $newer_approval, $raced_status ): array {
+			if ( ! str_ends_with( $url, '/promote' ) ) return response( 200, array( 'id' => 'ver_older', 'status' => 'ready', 'isCurrentProduction' => false ) );
+			update_option( Spacefast_Plugin::APPROVAL_OPTION, $newer_approval );
+			return response( $raced_status, array( 'id' => 'ver_rollback', 'status' => 'ready', 'isCurrentProduction' => true ) );
+		}
+	);
+	$raced_finish = $finish->invoke( null, $raced_client );
+	check( ( 200 === $raced_status ) === $raced_finish['ok'] && $newer_approval === Spacefast_Plugin::pending_approval(), "a Finish that ends with {$raced_status} keeps an approval stored during its request" );
+}
+update_option( Spacefast_Plugin::APPROVAL_OPTION, $pending );
+$_POST = array( '_wpnonce' => 'spacefast_wordpress_cancel_approval', 'approval_request' => $request_a );
+$GLOBALS['spacefast_before_query'] = static function () use ( $newer_approval ): void {
+	update_option( Spacefast_Plugin::APPROVAL_OPTION, $newer_approval );
+};
+$raced_cancel = $cancel->invoke( null );
+check( ! $raced_cancel['ok'] && 'approval_changed' === $raced_cancel['code'] && $newer_approval === Spacefast_Plugin::pending_approval(), 'Cancel keeps an approval stored after its identity check' );
+delete_option( Spacefast_Plugin::APPROVAL_OPTION );
 Spacefast_Sync_State::save( $staged_state );
 $replay_approval = array(
 	'action' => 'go_live',

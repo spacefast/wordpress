@@ -200,19 +200,29 @@ final class Spacefast_Sync_State {
 	}
 
 	public static function release_lock( string $option, string $owner ): void {
-		global $wpdb;
 		$current = get_option( $option, false );
 		if ( ! is_array( $current ) || $owner !== ( $current['owner'] ?? '' ) ) {
 			return;
 		}
-		$wpdb->query(
+		self::compare_and_delete_option( $option, $current );
+	}
+
+	/**
+	 * Delete a non-autoloaded option only while it still holds the expected value.
+	 *
+	 * @param mixed $expected Expected value.
+	 */
+	public static function compare_and_delete_option( string $option, $expected ): bool {
+		global $wpdb;
+		$deleted = $wpdb->query(
 			$wpdb->prepare(
 				"DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
 				$option,
-				maybe_serialize( $current )
+				maybe_serialize( $expected )
 			)
 		);
 		wp_cache_delete( $option, 'options' );
+		return 1 === $deleted;
 	}
 
 	/**

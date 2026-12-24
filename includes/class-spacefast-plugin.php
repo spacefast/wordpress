@@ -232,7 +232,7 @@ final class Spacefast_Plugin {
 		$approval = get_option( self::APPROVAL_OPTION, null );
 		if ( ! is_array( $approval ) || ! in_array( $approval['action'] ?? '', array( 'go_live', 'rollback' ), true ) ) return null;
 		if ( (int) ( $approval['expires_at'] ?? 0 ) <= time() ) {
-			delete_option( self::APPROVAL_OPTION );
+			Spacefast_Sync_State::compare_and_delete_option( self::APPROVAL_OPTION, $approval );
 			return null;
 		}
 		return $approval;
@@ -268,7 +268,11 @@ final class Spacefast_Plugin {
 		$result = self::version_action( (string) $approval['action'], $client, $approval );
 		// Keep the token and idempotency key while a retry can still finish it: the
 		// approval is pending, or a network error, 429 or 5xx stopped this attempt.
-		if ( 'approval_pending' !== ( $result['code'] ?? '' ) && empty( $result['retryable'] ) ) delete_option( self::APPROVAL_OPTION );
+		// Another request can store a newer approval during the remote call, so
+		// delete only the one this Finish used.
+		if ( 'approval_pending' !== ( $result['code'] ?? '' ) && empty( $result['retryable'] ) ) {
+			Spacefast_Sync_State::compare_and_delete_option( self::APPROVAL_OPTION, $approval );
+		}
 		return $result + array( 'action' => $approval['action'] );
 	}
 
@@ -284,10 +288,11 @@ final class Spacefast_Plugin {
 		}
 		check_admin_referer( 'spacefast_wordpress_cancel_approval' );
 		$approval = self::pending_approval();
-		if ( null !== $approval && ! self::approval_request_matches( $approval ) ) {
+		// A failed delete with an approval still stored means a newer one replaced it.
+		if ( null !== $approval && ( ! self::approval_request_matches( $approval )
+			|| ( ! Spacefast_Sync_State::compare_and_delete_option( self::APPROVAL_OPTION, $approval ) && null !== self::pending_approval() ) ) ) {
 			return array( 'ok' => false, 'code' => 'approval_changed', 'message' => __( 'A different approval request is open now. Reload this page and check it before choosing Cancel.', 'spacefast-wordpress' ) );
 		}
-		delete_option( self::APPROVAL_OPTION );
 		return array( 'ok' => true, 'message' => __( 'Approval request dismissed. Nothing changed.', 'spacefast-wordpress' ) );
 	}
 
