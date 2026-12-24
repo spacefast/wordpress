@@ -23,10 +23,19 @@ final class Spacefast_Simply_Static_Publish_Task extends \Simply_Static\Task {
 					__( 'Content was deleted. Run a full Export and publish so the old files are removed from Spacefast.', 'spacefast-wordpress' )
 				);
 			}
+			// Additive versions build on the live version, so staged changes that are
+			// not live yet would be missing from this one.
+			if ( $partial_export && '' !== Spacefast_Sync_State::get()['staged_version_id'] ) {
+				throw new RuntimeException(
+					__( 'A staged version is waiting for review. Go live with it, discard it, or run a full Export before publishing a partial change.', 'spacefast-wordpress' )
+				);
+			}
+			$review = Spacefast_Sync_State::get()['active_review'] ?? Spacefast_Settings::get()['review_before_live'];
 			$result = Spacefast_Static_Publisher::step(
 				$options->get_archive_dir(),
 				null,
-				$partial_export ? 'additive' : 'snapshot'
+				$partial_export ? 'additive' : 'snapshot',
+				$review ? null : 'live'
 			);
 			if ( ! $result['done'] ) {
 				Spacefast_Plugin::static_publish_progress( $result['status'] );
@@ -43,14 +52,14 @@ final class Spacefast_Simply_Static_Publish_Task extends \Simply_Static\Task {
 				return false;
 			}
 
-			Spacefast_Plugin::static_publish_completed( $result['version_id'], $result['status'] );
-			if ( ! $partial_export ) {
-				delete_option( 'spacefast_wordpress_snapshot_required' );
+			Spacefast_Plugin::static_publish_completed( $result['version_id'], $result['status'], $partial_export ? 'additive' : 'snapshot' );
+			if ( ! $partial_export && ( 'live' === $result['status'] || ( ! $review && 'unchanged' === $result['status'] ) ) ) {
+				Spacefast_Plugin::release_deletion_guard( Spacefast_Sync_State::get()['active_deletion'] );
 			}
 			$this->save_status_message(
 				'unchanged' === $result['status']
 					? __( 'Spacefast is already up to date', 'spacefast-wordpress' )
-					: __( 'Published to Spacefast', 'spacefast-wordpress' )
+					: ( 'staged' === $result['status'] ? __( 'Staged for review in Settings → Spacefast', 'spacefast-wordpress' ) : __( 'Published to Spacefast', 'spacefast-wordpress' ) )
 			);
 			return true;
 		} catch ( Throwable $error ) {
