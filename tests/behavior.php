@@ -1465,6 +1465,13 @@ $staged_ack = Spacefast_Sync_State::acknowledge_static(
 );
 check( 'ver_review' === $staged_ack['staged_version_id'], 'staging records the staged version id' );
 check( 'ver_live' === $staged_ack['last_version_id'] && 1000 === $staged_ack['last_success_at'], 'staging leaves the live version id and last publish time alone' );
+$staged_card = array( 'staged_version_id' => 'ver_review', 'staged_publish_mode' => 'snapshot', 'staged_deletion' => 'deletion-one' );
+$staged_fields = static fn( array $state ): array => array_intersect_key( $state, $staged_card );
+$cleared_card = array( 'staged_version_id' => '', 'staged_publish_mode' => '', 'staged_deletion' => '' );
+$live_after_review = array_merge( $staged_ack, $staged_card, array( 'active_review' => false ) );
+check( $cleared_card === $staged_fields( Spacefast_Sync_State::acknowledge_static( $live_after_review, 'ver_newer_live', 'live' ) ), 'a newer live publish clears the older staged card' );
+check( $cleared_card === $staged_fields( Spacefast_Sync_State::acknowledge_static( $live_after_review, '', 'unchanged' ) ), 'an unchanged live publish clears the older staged card' );
+check( $staged_card === $staged_fields( Spacefast_Sync_State::acknowledge_static( array_merge( $live_after_review, array( 'active_review' => true ) ), '', 'unchanged' ) ), 'an unchanged review export keeps the staged card' );
 
 eval(
 	'namespace Simply_Static {

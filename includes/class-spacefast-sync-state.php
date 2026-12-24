@@ -140,6 +140,13 @@ final class Spacefast_Sync_State {
 		} else {
 			$state['last_version_id'] = $version_id;
 			$state['last_success_at'] = time();
+			// A newer export is live, so promoting the older staged version would
+			// roll the site back. An unchanged review export proves nothing about live.
+			if ( 'live' === $status || ( 'unchanged' === $status && false === $state['active_review'] ) ) {
+				$state['staged_version_id'] = '';
+				$state['staged_publish_mode'] = '';
+				$state['staged_deletion'] = '';
+			}
 		}
 		if ( '' !== $version_id ) {
 			$state['version_sources'][ $version_id ] = $state['active_source'];
