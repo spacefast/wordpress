@@ -156,6 +156,19 @@ foreach ( array( 'Go live', 'Make live', 'Discard', 'Save and sync', 'Change con
 	spacefast_accept( ! str_contains( $editor_markup, '>' . $label . '<' ), 'Editor sees an administrator action: ' . $label );
 }
 spacefast_accept( ! Spacefast_Plugin::can_promote(), 'Editor has promotion capability by default.' );
+// A delegated promoter who cannot stage still reaches the version controls.
+$allow_promote = static fn( bool $allowed ): bool => true;
+add_filter( 'spacefast_wordpress_can_promote', $allow_promote );
+Spacefast_Settings::merge( array( 'review_before_live' => false ) );
+ob_start();
+Spacefast_Plugin::render_admin();
+$promoter_markup = (string) ob_get_clean();
+spacefast_accept( ! Spacefast_Plugin::can_stage() && str_contains( $promoter_markup, '>Make live<' ) && str_contains( $promoter_markup, '>Go live<' ), 'Delegated promoter cannot reach the version controls.' );
+foreach ( array( 'Stage now', 'Open preview', 'Save and sync', 'Change connection' ) as $label ) {
+	spacefast_accept( ! str_contains( $promoter_markup, '>' . $label . '<' ), 'Delegated promoter sees an action they cannot use: ' . $label );
+}
+Spacefast_Settings::merge( array( 'review_before_live' => true ) );
+remove_filter( 'spacefast_wordpress_can_promote', $allow_promote );
 wp_set_current_user( 1 );
 $deny_promote = static fn( bool $allowed ): bool => false;
 add_filter( 'spacefast_wordpress_can_promote', $deny_promote );

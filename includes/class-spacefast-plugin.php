@@ -77,10 +77,15 @@ final class Spacefast_Plugin {
 	}
 
 	public static function admin_menu(): void {
+		$capability = 'manage_options';
+		if ( ! current_user_can( 'manage_options' ) && self::can_view() ) {
+			// The filter alone can grant promotion, so the role may lack edit_others_posts.
+			$capability = self::can_promote() ? 'read' : 'edit_others_posts';
+		}
 		add_options_page(
 			__( 'Spacefast', 'spacefast-wordpress' ),
 			__( 'Spacefast', 'spacefast-wordpress' ),
-			self::can_stage() && ! current_user_can( 'manage_options' ) ? 'edit_others_posts' : 'manage_options',
+			$capability,
 			'spacefast-wordpress',
 			array( __CLASS__, 'render_admin' )
 		);
@@ -104,6 +109,11 @@ final class Spacefast_Plugin {
 			&& ! empty( Spacefast_Settings::get()['review_before_live'] )
 			&& current_user_can( 'edit_others_posts' )
 		);
+	}
+
+	/** Page access only: each action still checks its own capability. */
+	private static function can_view(): bool {
+		return self::can_stage() || self::can_promote();
 	}
 
 	/** Authorize every entry point before using the stored Team credential. */
@@ -1364,7 +1374,7 @@ final class Spacefast_Plugin {
 	}
 
 	public static function render_admin(): void {
-		if ( ! self::can_stage() ) {
+		if ( ! self::can_view() ) {
 			return;
 		}
 		$notice = get_transient( self::NOTICE_TRANSIENT );
@@ -1373,7 +1383,7 @@ final class Spacefast_Plugin {
 			echo '<div class="wrap"><h1>' . esc_html__( 'Spacefast', 'spacefast-wordpress' ) . '</h1>';
 			if ( is_array( $notice ) ) echo '<p role="status">' . esc_html( $notice['message'] ) . '</p>';
 			echo '<p>' . esc_html( self::status_label( Spacefast_Sync_State::get()['last_status'], true ) ) . '</p>';
-			self::action_form( 'spacefast_wordpress_publish', __( 'Stage now', 'spacefast-wordpress' ), 'primary' );
+			if ( self::can_stage() ) self::action_form( 'spacefast_wordpress_publish', __( 'Stage now', 'spacefast-wordpress' ), 'primary' );
 			self::render_versions();
 			echo '</div>';
 			return;
@@ -1550,6 +1560,7 @@ final class Spacefast_Plugin {
 				<p><code><?php echo esc_html( $version_id ); ?></code></p>
 				<p><?php echo esc_html( sprintf( __( '%1$s files added, %2$s changed, %3$s removed.', 'spacefast-wordpress' ), $staged['filesAddedCount'] ?? '—', $staged['filesChangedCount'] ?? '—', $staged['filesRemovedCount'] ?? '—' ) ); ?></p>
 				<?php if ( $scoped ) : ?>
+					<?php if ( self::can_stage() ) : ?>
 					<form id="spacefast-preview" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 						<input type="hidden" name="action" value="spacefast_wordpress_preview">
 						<input type="hidden" name="version_id" value="<?php echo esc_attr( $version_id ); ?>">
@@ -1560,6 +1571,7 @@ final class Spacefast_Plugin {
 						<input type="text" class="large-text" readonly hidden aria-label="<?php esc_attr_e( 'Preview link', 'spacefast-wordpress' ); ?>">
 						<p role="status" aria-live="polite"></p>
 					</form>
+					<?php endif; ?>
 					<div style="display:flex;gap:8px;margin-top:12px">
 						<?php if ( self::can_promote() ) : ?>
 							<?php self::version_form( 'go_live', $version_id, __( 'Go live', 'spacefast-wordpress' ) ); ?>
