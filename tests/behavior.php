@@ -1707,7 +1707,7 @@ $GLOBALS['spacefast_remote_handler'] = static function ( string $url, array $arg
 		return response( 201, array( 'build' => array( 'id' => 'bld_cli' ) ) );
 	}
 	if ( str_contains( $url, '/v1/builds/' ) ) return response( 200, array( 'status' => $build_status ) );
-	return response( 200, array( 'ready' => true ) );
+	return response( 200, array( 'id' => 'rpc_cli', 'providerAccessStatus' => 'active', 'ready' => true ) );
 };
 $cli->build( array(), array() );
 check( 1 === $build_requests && 'building' === Spacefast_Sync_State::get()['last_status'], 'manual build starts immediately' );
